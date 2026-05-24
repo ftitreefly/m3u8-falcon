@@ -76,4 +76,17 @@ extension String {
         
         return content
     }
+
+    /// Hex digits with whitespace and an optional `0x` / `0X` prefix removed.
+    var normalizedHexDigits: String {
+        trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "0x", with: "", options: .caseInsensitive)
+    }
+
+    /// `#EXT-X-KEY` IV attribute fragment (e.g. `,IV=0xABC...`), or `nil` when empty.
+    var m3u8IVAttributeFragment: String? {
+        let hex = normalizedHexDigits
+        guard !hex.isEmpty else { return nil }
+        return ",IV=0x\(hex)"
+    }
 }

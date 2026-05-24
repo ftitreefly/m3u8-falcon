@@ -465,12 +465,12 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         var iv: String?
 
         if case .customAES128(let decryptionKey, let decryptionIV) = taskInfo.decryptionStrategy {
-            key = decryptionKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "0x", with: "")
-                .replacingOccurrences(of: "0X", with: "")
-            iv = decryptionIV?.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "0x", with: "")
-                .replacingOccurrences(of: "0X", with: "")
+            let normalizedKey = decryptionKey.normalizedHexDigits
+            key = normalizedKey.isEmpty ? nil : normalizedKey
+            if let decryptionIV {
+                let normalizedIV = decryptionIV.normalizedHexDigits
+                iv = normalizedIV.isEmpty ? nil : normalizedIV
+            }
         }
 
         guard key != nil || iv != nil else {
@@ -492,10 +492,10 @@ public actor DefaultTaskManager: TaskManagerProtocol {
                 newKeyLine += ",URI=\"\(keySegment.uri)\""
             }
 
-            if let iv = iv {
-                newKeyLine += ",IV=0x\(iv)"
-            } else {
-                newKeyLine += ",IV=0x\(keySegment.iv)"
+            if let iv, let ivAttribute = iv.m3u8IVAttributeFragment {
+                newKeyLine += ivAttribute
+            } else if let ivAttribute = keySegment.iv.m3u8IVAttributeFragment {
+                newKeyLine += ivAttribute
             }
 
             let m3u8Path = tempDir.appendingPathComponent(Constants.FileNames.localM3U8)

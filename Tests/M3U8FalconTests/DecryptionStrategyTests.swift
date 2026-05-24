@@ -260,6 +260,19 @@ final class DecryptionStrategyTests {
         try await executeTaskAndVerifyStrategy(request, expectedStrategy: strategy)
     }
     
+    // MARK: - M3U8 IV Formatting Tests
+    
+    @Test("M3U8 IV attribute normalizes 0x prefix")
+    func m3u8IVAttributeNormalizesPrefix() {
+        #expect("0123456789abcdef0123456789abcdef".m3u8IVAttributeFragment == ",IV=0x0123456789abcdef0123456789abcdef")
+        #expect("0x0123456789abcdef0123456789abcdef".m3u8IVAttributeFragment == ",IV=0x0123456789abcdef0123456789abcdef")
+        #expect("0X0123456789ABCDEF0123456789ABCDEF".m3u8IVAttributeFragment == ",IV=0x0123456789ABCDEF0123456789ABCDEF")
+        #expect("0x0123456789abcdef0123456789abcdef".normalizedHexDigits == "0123456789abcdef0123456789abcdef")
+        #expect("".m3u8IVAttributeFragment == nil)
+        #expect("  ".m3u8IVAttributeFragment == nil)
+        #expect("0x".m3u8IVAttributeFragment == nil)
+    }
+    
     // MARK: - Strategy Equality Tests
     
     @Test("DecryptionStrategy equality")
