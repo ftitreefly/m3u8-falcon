@@ -14,7 +14,7 @@ final class MockVideoProcessor: VideoProcessorProtocol, @unchecked Sendable {
     var decryptAndCombineSegmentsCalled = false
     var shouldFailCombine = false
     
-    func combineSegments(in directory: URL, outputFile: URL) async throws {
+    func combineSegments(in directory: URL, outputFile: URL, segmentOrder: [String]?) async throws {
         combineSegmentsCalled = true
         
         if shouldFailCombine {

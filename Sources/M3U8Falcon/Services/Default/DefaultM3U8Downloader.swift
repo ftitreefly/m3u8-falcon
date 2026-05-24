@@ -58,10 +58,7 @@ public struct DefaultM3U8Downloader: M3U8DownloaderProtocol {
             request.setValue(value, forHTTPHeaderField: key)
         }
         let (data, response) = try await networkClient.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse,
-              httpResponse.statusCode == 200 else {
-            throw NetworkError.serverError(url, statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0)
-        }
+        try NetworkError.validateHTTPResponse(response, url: url)
         return data
     }
     
@@ -128,10 +125,11 @@ public struct DefaultM3U8Downloader: M3U8DownloaderProtocol {
         
         let (location, response) = try await networkClient.download(for: request)
         
-        guard let httpResponse = response as? HTTPURLResponse,
-              httpResponse.statusCode == 200 else {
+        do {
+            try NetworkError.validateHTTPResponse(response, url: url)
+        } catch {
             try? fileSystem.removeItem(at: location)
-            throw NetworkError.serverError(url, statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0)
+            throw error
         }
         
         let filename = url.lastPathComponent

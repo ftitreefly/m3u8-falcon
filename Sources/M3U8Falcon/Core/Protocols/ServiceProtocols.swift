@@ -145,12 +145,14 @@ public protocol VideoProcessorProtocol: Sendable {
     /// - Parameters:
     ///   - directory: The directory containing the video segments
     ///   - outputFile: The URL where the combined video file will be saved
+    ///   - segmentOrder: Optional segment basenames in playlist order. When provided,
+    ///     segments are combined in this order instead of filename sort.
     /// 
     /// - Throws: 
     ///   - `ProcessingError` if no segments are found or combination fails
     ///   - `CommandExecutionError` if the external tool fails
     ///   - `FileSystemError` if file operations fail
-    func combineSegments(in directory: URL, outputFile: URL) async throws
+    func combineSegments(in directory: URL, outputFile: URL, segmentOrder: [String]?) async throws
     
     /// Decrypts an encrypted video segment
     /// 
@@ -194,6 +196,14 @@ public protocol VideoProcessorProtocol: Sendable {
     /// try await processor.decryptAndCombineSegments(in: segmentsDir, with: localM3U8FileName, outputFile: outputVideo) 
     /// ```
     func decryptAndCombineSegments(in directory: URL, with localM3U8FileName: String, outputFile: URL) async throws
+}
+
+/// Extension for VideoProcessorProtocol to provide a default implementation of combineSegments
+public extension VideoProcessorProtocol {
+    /// Combines segments using filename sort when no playlist order is provided.
+    func combineSegments(in directory: URL, outputFile: URL) async throws {
+        try await combineSegments(in: directory, outputFile: outputFile, segmentOrder: nil)
+    }
 }
 
 /// Protocol for file system operations

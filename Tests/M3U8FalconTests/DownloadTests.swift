@@ -191,7 +191,7 @@ final class DownloadTests {
             _ = try await downloader.downloadContent(from: errorURL)
             Issue.record("Expected NetworkError for 404 status")
         } catch let error as NetworkError {
-            #expect(error.code == 1004 || error.code == 1006) // serverError can return 1004 or 1006
+            #expect(error.code == 1005, "404 should map to client error")
         } catch {
             Issue.record("Expected NetworkError, got \(type(of: error))")
         }
@@ -274,7 +274,7 @@ final class DownloadTests {
             _ = try await downloader.downloadRawData(from: errorURL)
             Issue.record("Expected NetworkError for 403 status")
         } catch let error as NetworkError {
-            #expect(error.code == 1004 || error.code == 1006) // serverError can return 1004 or 1006
+            #expect(error.code == 1005, "403 should map to client error")
         } catch {
             Issue.record("Expected NetworkError, got \(type(of: error))")
         }
@@ -299,6 +299,26 @@ final class DownloadTests {
             // Expected to throw URLError or NetworkError
             #expect(error is URLError || error is NetworkError)
         }
+    }
+
+    @Test("Accept 2xx status codes for segment download")
+    func accept2xxStatusForSegmentDownload() async throws {
+        let segmentURL = M3U8TestFixtures.baseURL.appendingPathComponent("fixtures/segment206.ts")
+        mockNetworkClient.registerSuccess(
+            url: segmentURL,
+            data: Data(repeating: 0x22, count: 1 * 1024),
+            statusCode: 206,
+            headers: ["Content-Type": "video/MP2T"]
+        )
+
+        try await downloader.downloadSegments(
+            at: [segmentURL],
+            to: tempDirectory,
+            headers: [:]
+        )
+
+        let fileURL = tempDirectory.appendingPathComponent(segmentURL.lastPathComponent)
+        #expect(fileSystem.fileExists(at: fileURL), "206 response should be treated as success")
     }
     
     // MARK: - Concurrency Control Tests

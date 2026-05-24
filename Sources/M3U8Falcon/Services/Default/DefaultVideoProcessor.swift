@@ -82,19 +82,34 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
     /// - Parameters:
     ///   - directory: The directory containing the video segments
     ///   - outputFile: The URL where the combined video file will be saved
+    ///   - segmentOrder: Optional segment basenames in playlist order
     /// 
     /// - Throws: 
     ///   - `ProcessingError.ffmpegNotFound` if FFmpeg is not available
     ///   - `ProcessingError.noValidSegments` if no segment files are found
     ///   - `FileSystemError` if file operations fail
     ///   - `ProcessingError` if FFmpeg execution fails
-    public func combineSegments(in directory: URL, outputFile: URL) async throws {
+    public func combineSegments(
+        in directory: URL,
+        outputFile: URL,
+        segmentOrder: [String]? = nil
+    ) async throws {
         guard let ffmpegCommand = configuration.ffmpegPath else {
             throw ProcessingError.ffmpegNotFound()
         }
         
-        // Use concurrent file processing
-        let segmentFiles = try await findSegmentFiles(in: directory)
+        let segmentFiles: [URL]
+        if let segmentOrder, !segmentOrder.isEmpty {
+            segmentFiles = try segmentOrder.map { name in
+                let file = directory.appendingPathComponent(name)
+                guard fileSystem.fileExists(at: file) else {
+                    throw ProcessingError.noValidSegments()
+                }
+                return file
+            }
+        } else {
+            segmentFiles = try await findSegmentFiles(in: directory)
+        }
         
         guard !segmentFiles.isEmpty else {
             throw ProcessingError.noValidSegments()

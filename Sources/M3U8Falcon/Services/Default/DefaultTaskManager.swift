@@ -540,10 +540,11 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     private func processMediaPlaylistOptimized(
         _ playlist: MediaPlaylist, taskInfo: inout TaskInfo, verbose: Bool = false
     ) async throws {
-        // Extract and validate segment URLs
+        // Extract and validate segment URLs (playlist order)
         let segmentURLs = playlist.tags.mediaSegments.compactMap { segment in
             URL(string: segment.uri, relativeTo: playlist.baseUrl)
         }
+        let segmentNames = segmentURLs.map(\.lastPathComponent)
         
         guard !segmentURLs.isEmpty else {
             throw ProcessingError.noValidSegments()
@@ -575,7 +576,11 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             )
         } else {
             logger.debug("Combining video segments...", category: .processing)
-            try await processor.combineSegments(in: tempDir, outputFile: outputPath)           
+            try await processor.combineSegments(
+                in: tempDir,
+                outputFile: outputPath,
+                segmentOrder: segmentNames
+            )
         }
         taskInfo.metrics.combineDuration = Date().timeIntervalSince(combineStartTime)
         
@@ -763,10 +768,11 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         }
         
         let (location, response) = try await networkClient.download(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
+        do {
+            try NetworkError.validateHTTPResponse(response, url: url)
+        } catch {
             try? fileSystem.removeItem(at: location)
-            throw NetworkError.serverError(
-                url, statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0)
+            throw error
         }
         
         let destinationURL = directory.appendingPathComponent(url.lastPathComponent)

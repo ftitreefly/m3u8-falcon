@@ -167,6 +167,43 @@ final class CombineTests {
         try await runCombineTest(segmentsCount: 3, outputName: "combined_three.mp4")
     }
 
+    /// Test that explicit playlist order overrides filename sort in the concat list
+    @Test("Combine preserves playlist order over filename sort")
+    func combinePreservesPlaylistOrder() async throws {
+        guard isFFmpegAvailable() else { return }
+
+        let segmentsDirectory = tempDirectory.appendingPathComponent("ordered_segments")
+        try fileSystem.createDirectory(at: segmentsDirectory, withIntermediateDirectories: true)
+
+        // Filename sort would place a-part.ts before z-part.ts; playlist order is reversed.
+        let segmentData = M3U8TestFixtures.mediaSegments[M3U8TestFixtures.segment0URL]!
+        try segmentData.write(to: segmentsDirectory.appendingPathComponent("z-part.ts"))
+        try segmentData.write(to: segmentsDirectory.appendingPathComponent("a-part.ts"))
+
+        let outputFile = tempDirectory.appendingPathComponent("ordered_output.mp4")
+        let concatFile = segmentsDirectory.appendingPathComponent(Constants.FileNames.fileList)
+
+        do {
+            try await videoSystem.combineSegments(
+                in: segmentsDirectory,
+                outputFile: outputFile,
+                segmentOrder: ["z-part.ts", "a-part.ts"]
+            )
+        } catch is ProcessingError {
+            // Fixture bytes are not valid MPEG-TS; concat list is written before FFmpeg runs.
+        }
+
+        #expect(fileSystem.fileExists(at: concatFile), "FFmpeg concat list should be created")
+
+        let concatContent = try String(contentsOf: concatFile, encoding: .utf8)
+        guard let zRange = concatContent.range(of: "z-part.ts"),
+              let aRange = concatContent.range(of: "a-part.ts") else {
+            Issue.record("Concat list should reference both segment files")
+            return
+        }
+        #expect(zRange.lowerBound < aRange.lowerBound, "Playlist order should place z-part before a-part")
+    }
+
     /// Test error handling with empty directory
     @Test("Error handling with empty directory")
     func errorHandlingEmptyDirectory() async throws {

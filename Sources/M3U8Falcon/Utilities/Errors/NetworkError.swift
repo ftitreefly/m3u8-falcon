@@ -131,4 +131,27 @@ public struct NetworkError: M3U8FalconError {
             url: nil
         )
     }
+
+    /// Validates that an HTTP response indicates success (status 200–299).
+    ///
+    /// - Parameters:
+    ///   - response: The URL response to validate
+    ///   - url: The request URL used for error context
+    /// - Throws: `NetworkError` when the response is missing, non-HTTP, or not successful
+    public static func validateHTTPResponse(_ response: URLResponse, url: URL) throws {
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw invalidResponse(url)
+        }
+
+        switch httpResponse.statusCode {
+        case 200...299:
+            return
+        case 400...499:
+            throw clientError(url, statusCode: httpResponse.statusCode)
+        case 500...599:
+            throw serverError(url, statusCode: httpResponse.statusCode)
+        default:
+            throw invalidResponse(url)
+        }
+    }
 } 

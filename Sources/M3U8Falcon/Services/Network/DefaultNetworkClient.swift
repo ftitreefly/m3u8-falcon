@@ -255,29 +255,7 @@ public actor DefaultNetworkClient: NetworkClientProtocol {
     /// 
     /// - Throws: `NetworkError` if validation fails
     private func validateResponse(_ response: URLResponse, data: Data, url: URL) throws {
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw NetworkError.invalidResponse(url)
-        }
-        
-        let statusCode = httpResponse.statusCode
-        
-        switch statusCode {
-        case 200...299:
-            // Success - no error
-            return
-            
-        case 400...499:
-            // Client errors - don't retry
-            throw NetworkError.clientError(url, statusCode: statusCode)
-            
-        case 500...599:
-            // Server errors - can retry
-            throw NetworkError.serverError(url, statusCode: statusCode)
-            
-        default:
-            // Unknown status code
-            throw NetworkError.invalidResponse(url)
-        }
+        try NetworkError.validateHTTPResponse(response, url: url)
     }
     
     /// Increments the request counter
