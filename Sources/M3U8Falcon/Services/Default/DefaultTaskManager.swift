@@ -55,11 +55,14 @@ public struct TaskInfo: Sendable {
 /// Tracks various performance indicators during task execution,
 /// including timing information and resource usage.
 public struct TaskMetrics: Sendable {
-    /// Time spent downloading the playlist and segments
+    /// Time spent downloading the playlist and all segments
     var downloadDuration: TimeInterval = 0
     
-    /// Time spent processing and combining segments
+    /// Time spent in the full processing phase (segment download + combine)
     var processingDuration: TimeInterval = 0
+    
+    /// Time spent in the combine/remux step only (subset of processingDuration)
+    var combineDuration: TimeInterval = 0
     
     /// Number of video segments in the playlist
     var segmentCount: Int = 0
@@ -405,7 +408,10 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             "File saved to \(taskInfo.savedDirectory) | Size: \(formatBytes(taskInfo.metrics.totalBytes)) data",
             category: .fileSystem)
         
-        // Step 5: Clean up
+        // Step 5: Print timing summary in verbose mode
+        printTimingSummary(taskInfo.metrics)
+        
+        // Step 6: Clean up
         try fileSystem.removeItem(at: tempDir)
         logger.debug("Cleaned up temporary directory: \(tempDir.path)", category: .fileSystem)
     }
@@ -558,6 +564,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         // Combine segments
         let outputPath = tempDir.appendingPathComponent(
             getOutputFileName(from: taskInfo.url, customName: nil))
+        let combineStartTime = Date()
         // check if m3u8 file is encrypted
         if !playlist.tags.keySegments.isEmpty {
             logger.debug("Decrypting video segments, and combining...", category: .processing)
@@ -570,6 +577,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             logger.debug("Combining video segments...", category: .processing)
             try await processor.combineSegments(in: tempDir, outputFile: outputPath)           
         }
+        taskInfo.metrics.combineDuration = Date().timeIntervalSince(combineStartTime)
         
         logger.debug("Video processing completed successfully", category: .processing)
     }
@@ -639,6 +647,26 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .binary
         return formatter.string(fromByteCount: bytes)
+    }
+    
+    private func formatDuration(_ seconds: TimeInterval) -> String {
+        String(format: "%.2fs", seconds)
+    }
+    
+    private func printTimingSummary(_ metrics: TaskMetrics) {
+        let segmentDownload = metrics.processingDuration - metrics.combineDuration
+        let total = metrics.downloadDuration + metrics.processingDuration
+        guard total > 0 else { return }
+
+        let downloadTotal = metrics.downloadDuration + segmentDownload
+        let downloadPct  = Int((downloadTotal / total * 100).rounded())
+        let combinePct   = Int((metrics.combineDuration / total * 100).rounded())
+
+        print(
+            "⏱  Download: \(formatDuration(downloadTotal)) (\(downloadPct)%)" +
+            "  |  Combine: \(formatDuration(metrics.combineDuration)) (\(combinePct)%)" +
+            "  |  Total: \(formatDuration(total))"
+        )
     }
     
     /// Download segments with progress tracking and live throughput metrics.
