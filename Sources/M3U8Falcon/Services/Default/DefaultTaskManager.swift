@@ -349,7 +349,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         let percentage = Double(completed) / Double(total) * 100
         let speedFormatted = formatBytes(Int64(speed))
         print(
-            "\r📊 Starting download \(completed)/\(total) segments (\(String(format: "%.1f", percentage))%) | Speed: \(speedFormatted)/s",
+            "\r⬇  \(completed)/\(total) segments (\(String(format: "%.1f", percentage))%) | Speed: \(speedFormatted)/s",
             terminator: "")
         fflush(nil)
         if completed == total { print("") }
@@ -604,12 +604,12 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             try? fileSystem.copyItem(
                 at: tempDir.appendingPathComponent(originalName), to: newOutputPath)
             print(
-                "✅ File already exists, try to rename as \(newOutputPath.path) | Size: \(sizeInfo) data"
+                "✓ File already exists, try to rename as \(newOutputPath.path) | Size: \(sizeInfo) data"
             )
         } else {
             try fileSystem.copyItem(
                 at: tempDir.appendingPathComponent(originalName), to: outputPath)
-            print("✅ File saved as \(outputPath.path) | Size: \(sizeInfo) data")
+            print("✓ File saved as \(outputPath.path) | Size: \(sizeInfo) data")
         }
     }
     

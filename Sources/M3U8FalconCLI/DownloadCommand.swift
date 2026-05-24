@@ -222,25 +222,25 @@ struct DownloadCommand: AsyncParsableCommand {
 
 struct OutputFormatter {
     static func printSuccess(_ message: String) {
-        print("✅ \(message)")
+        print("✓ \(message)")
     }
     
     static func printError(_ message: String) {
-        print("❌ \(message)")
+        print("✗ \(message)")
     }
     
     static func printInfo(_ message: String) {
-        print("ℹ️  \(message)")
+        print("· \(message)")
     }
     
     static func printWarning(_ message: String) {
-        print("⚠️  \(message)")
+        print("⚠  \(message)")
     }
     
     /// Prints formatted performance metrics
     static func printPerformanceMetrics(_ metrics: PerformanceMetrics) {
         print("")
-        print("📊 Performance Metrics:")
+        print("◈ Performance Metrics:")
         print("  • Completed Tasks: \(metrics.completedTasks)")
         print("  • Active Tasks: \(metrics.activeTasks)")
         
