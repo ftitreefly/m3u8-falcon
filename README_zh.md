@@ -3,347 +3,165 @@
 <!-- markdownlint-disable-next-line MD033 -->
 <img src="Logo-512px.png" alt="M3U8Falcon 标志" width="300">
 
+[![GitHub Release](https://img.shields.io/github/v/release/ftitreefly/m3u8-falcon?color=8A2BE2)](https://github.com/ftitreefly/m3u8-falcon/releases)
+[![min macOS](https://img.shields.io/badge/macOS-12.0+-silver)](#)
+[![Linux](https://img.shields.io/badge/Linux-supported-success)](#)
+[![Swift](https://img.shields.io/badge/Swift-6.0+-orange)](#)
+[![License](https://img.shields.io/badge/License-MIT-blue)](#)
+
 中文文档 | [English](README.md)
 
-一个高性能的Swift库和CLI工具，用于下载、解析和处理M3U8视频文件。基于Swift 6+特性、现代并发模式和全面的依赖注入架构构建。
+用于下载、解析和转换 HLS（M3U8）流的 Swift 6 库与命令行工具，支持 macOS 和 Linux。
 
 ## ✨ 特性
 
-- 🚀 **Swift 6+**: 现代并发模式和依赖注入架构
-- 📱 **跨平台**: 支持 macOS 12.0+ 和 Linux（库和 CLI）
-- 🔄 **高性能**: 并发下载（最多 20 个任务）和流式支持
-- 🎬 **视频处理**: FFmpeg 集成，支持片段合并和格式转换
-- 🔐 **加密**: 内置 AES-128 解密，支持自定义密钥/IV
-- 🔌 **可扩展**: 基于协议的设计，支持自定义提取器和集成
-- 🛡️ **生产就绪**: 全面的错误处理、日志和测试覆盖
+- 🚀 **并发下载**：自动重试（遵循 `Retry-After`）、超时控制，可真正取消（包括正在运行的 FFmpeg）
+- 🎚️ **主播放列表**：自动选择码率最高（或最低）的变体
+- 🔐 **AES-128**：进程内解密，支持密钥轮换、显式/序列号 IV 和自定义密钥；SAMPLE-AES 交给 FFmpeg
+- 🌐 **自定义请求头**（Referer、Cookie 等），作用于列表、分片和密钥请求
+- 📡 **事件回调而非打印**：进度、变体选择、警告和最终结果
+- 🔌 **可扩展**：基于协议的服务和可插拔的链接提取器
 
-## 🚀 快速开始 - 5分钟上手
+## 🚀 快速开始
 
-### 安装
+先安装 FFmpeg（`brew install ffmpeg`、`apt install ffmpeg`、`dnf install ffmpeg`、`pacman -S ffmpeg`），再添加依赖：
 
-#### macOS
-
-```bash
-# 1. 安装FFmpeg（视频处理必需）
-brew install ffmpeg
-
-# 2. 添加到你的Package.swift
+```swift
 dependencies: [
     .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.0.0")
 ]
 ```
 
-#### Linux
-
-```bash
-# 1. 安装FFmpeg（视频处理必需）
-# Ubuntu/Debian
-sudo apt update && sudo apt install ffmpeg
-
-# Fedora/RHEL
-sudo dnf install ffmpeg
-
-# Arch Linux
-sudo pacman -S ffmpeg
-
-# 2. 添加到你的Package.swift
-dependencies: [
-    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.0.0")
-]
-```
-
-### 基础使用示例
-
 ```swift
 import M3U8Falcon
 
-// 首先初始化库（必需）
 await M3U8Falcon.initialize()
-
-do {
-    // 从M3U8 URL下载视频（savedDirectory 是可选的 - 默认为 Downloads 文件夹）
-    // 下载方式（.web 或 .local）会自动根据 URL scheme 进行推导！
-    try await M3U8Falcon.download(
-        url: URL(string: "https://example.com/video.m3u8")!,
-        name: "my-video"
-    )
-    print("✅ 视频下载成功！")
-} catch {
-    print("❌ 下载失败：\(error)")
-}
-```
-
-### CLI工具 - 一条命令下载视频
-
-```bash
-# 使用单条命令下载M3U8视频
-m3u8-falcon https://example.com/video.m3u8
-
-# 使用自定义文件名和详细输出下载
-m3u8-falcon https://example.com/video.m3u8 --name my-video -v
-```
-
-就是这样！更多高级功能请参见下面的章节。
-
----
-
-## 🐧 Linux 支持
-
-M3U8Falcon 完整支持 Linux，并提供平台特定优化：
-
-### 平台差异
-
-库会自动处理平台差异：
-
-| 功能 | macOS/iOS | Linux |
-|------|-----------|-------|
-| 进程输出捕获 | `readabilityHandler` | 基于 `DispatchGroup` 的轮询 |
-| 流式下载 | `URLSession.bytes` | `URLSessionDataDelegate` |
-| 终端检测 | `Darwin.isatty` | `Glibc.isatty` |
-| URL 缓存 | `directory` 参数 | `diskPath` 参数 |
-| 下载目录 | `~/Downloads` | XDG_DOWNLOAD_DIR / `~/.config/user-dirs.dirs` |
-
-### 在 Linux 上构建
-
-```bash
-# 克隆并构建
-git clone https://github.com/ftitreefly/m3u8-falcon.git
-cd m3u8-falcon
-swift build
-
-# 运行测试
-swift test
-
-# 运行 CLI
-swift run m3u8-falcon https://example.com/video.m3u8 -v
-```
-
----
-
-## 📚 文档
-
-- **[项目概览](Docs/PROJECT_OVERVIEW_zh.md)** - 项目架构和技术栈说明
-- **[快速开始指南](Docs/QUICKSTART_zh.md)** - 5分钟快速上手
-- **[用户指南](Docs/USER_GUIDE_zh.md)** - 完整的功能文档和使用示例
-- **[开发者指南](Docs/DEVELOPER_GUIDE_zh.md)** - 架构说明、开发流程和贡献指南
-- **[文档索引](Docs/README.md)** - 所有文档的中心枢纽
-
----
-
-## 📖 高级用法
-
-### 下载视频
-
-```swift
-import M3U8Falcon
-
-// 初始化工具
-await M3U8Falcon.initialize()
-
-// 下载M3U8文件（savedDirectory 是可选的，默认为 Downloads 文件夹）
-// 下载方式（.web 或 .local）会自动根据 URL scheme 进行推导！
 try await M3U8Falcon.download(
     url: URL(string: "https://example.com/video.m3u8")!,
-    name: "my-video"
-)
-
-// 使用自定义目录下载
-try await M3U8Falcon.download(
-    url: URL(string: "https://example.com/video.m3u8")!,
-    savedDirectory: URL(fileURLWithPath: "/Users/username/Downloads/videos/"),
-    name: "my-video"
-)
-
-// 使用自定义AES-128解密下载加密的M3U8
-try await M3U8Falcon.download(
-    url: URL(string: "https://example.com/encrypted-video.m3u8")!,
-    name: "encrypted-video",
-    strategy: .customAES128(
-        key: "0123456789abcdef0123456789abcdef",
-        iv: "0123456789abcdef0123456789abcdef"
-    )
-)
-
-// 仅使用密钥下载加密的M3U8（IV从片段序列号派生）
-try await M3U8Falcon.download(
-    url: URL(string: "https://example.com/encrypted-video.m3u8")!,
-    name: "encrypted-video",
-    strategy: .customAES128(key: "0123456789abcdef0123456789abcdef")
+    name: "my-video"            // 未指定 savedDirectory 时保存到 ~/Downloads
 )
 ```
 
-### 解析M3U8文件
-
-```swift
-// 解析M3U8文件
-let result = try await M3U8Falcon.parse(
-    url: URL(string: "https://example.com/video.m3u8")!
-)
-
-switch result {
-case .master(let masterPlaylist):
-    print("主播放列表包含 \(masterPlaylist.tags.streamTags.count) 个流")
-case .media(let mediaPlaylist):
-    print("媒体播放列表包含 \(mediaPlaylist.tags.mediaSegments.count) 个片段")
-case .cancelled:
-    print("解析已取消")
-}
-```
-
-### CLI命令
+或者使用命令行：
 
 ```bash
-# 使用默认设置下载M3U8文件
-m3u8-falcon https://example.com/video.m3u8
+m3u8-falcon https://example.com/video.m3u8 -n my-video
+```
 
-# 使用自定义文件名下载
-m3u8-falcon https://example.com/video.m3u8 --name my-video
+## 🖥️ 命令行
 
-# 下载到自定义目录
-m3u8-falcon https://example.com/video.m3u8 --output /path/to/videos
+```bash
+m3u8-falcon <url> [-n 名称] [-o 目录] [-q highest|lowest] [-H 'Name: value']... [--key 十六进制] [--iv 十六进制] [-v]
+```
 
-# 需要 Referer/Cookie 的站点（作用于列表、分片和密钥请求）
+| 选项 | 说明 |
+|------|------|
+| `-n, --name` | 输出文件名（`.mp4`） |
+| `-o, --output` | 输出目录（默认：下载文件夹） |
+| `-q, --quality` | 主播放列表的变体：`highest`（默认）或 `lowest` |
+| `-H, --header` | 附加到所有请求（含密钥）的 HTTP 头，可重复 |
+| `--key`、`--iv` | 自定义 AES-128 密钥 / IV（32 位十六进制） |
+| `-v, --verbose` | 详细输出 |
+
+```bash
+# 需要 Referer/Cookie 的站点
 m3u8-falcon https://example.com/video.m3u8 -H "Referer: https://example.com/" -H "Cookie: session=abc"
 
-# 主播放列表（master）：默认下载码率最高的变体
-m3u8-falcon https://example.com/master.m3u8
-# ……也可以选择最低的变体
-m3u8-falcon https://example.com/master.m3u8 --quality lowest
+# 从标准输入读取 URL，或使用本地播放列表（支持 ~ 和 file://）
+echo "https://example.com/video.m3u8" | m3u8-falcon -n piped
+m3u8-falcon ~/playlist.m3u8 -n local
 
-# 使用自定义解密密钥下载加密的M3U8
-m3u8-falcon https://example.com/video.m3u8 --key 0123456789abcdef0123456789abcdef
-
-# 使用自定义密钥和IV下载
-m3u8-falcon https://example.com/video.m3u8 \
-  --key 0123456789abcdef0123456789abcdef \
-  --iv 0123456789abcdef0123456789abcdef \
-  --name my-video \
-  -v
-
-# 支持从标准输入（stdin）管道读取 URL（适用于自动化脚本和管道流）
-echo "https://example.com/video.m3u8" | m3u8-falcon --name piped-video
-
-# 支持使用本地文件/路径（支持波浪号 ~ 展开和 file:// 协议）
-m3u8-falcon ~/local-playlist.m3u8 --name local-video
-
+# 从网页中提取 M3U8 链接
+m3u8-falcon extract "https://example.com/video-page"
 ```
 
-注意：`download` 为默认子命令，可省略（`m3u8-falcon <url>`）；显式写法 `m3u8-falcon download <url>` 仍然有效。CLI URL 支持 http、https、file 协议以及支持波浪号展开的本地路径。
+`download` 是默认子命令，`m3u8-falcon <url>` 等同于 `m3u8-falcon download <url>`。
 
----
+## 📖 库的使用
 
-## 🔧 配置和高级功能
-
-### 自定义配置
+### 配置
 
 ```swift
-// 配置详细日志
-let customConfig = DIConfiguration(
-    ffmpegPath: "/custom/path/ffmpeg",
+let config = DIConfiguration(
+    ffmpegPath: "/opt/homebrew/bin/ffmpeg",   // 为 nil 时自动查找
     maxConcurrentDownloads: 10,
     downloadTimeout: 60,
-    logLevel: .verbose  // 启用详细日志
-)
+    retryAttempts: 3,
+    logLevel: .info
+).addingHeaders(["Referer": "https://example.com/"])
 
-await M3U8Falcon.initialize(with: customConfig)
-```
-
-### 进度与日志
-
-库本身不会打印任何内容。下载进度、警告和最终结果以 `DownloadEvent` 事件回调；
-日志同步写到 **stderr**（也可以交给你自己的处理函数）。
-
-```swift
-try await M3U8Falcon.download(.web, url: videoURL) { event in
-    if case .progress(let progress) = event {
-        print("\(progress.completedSegments)/\(progress.totalSegments)")
-    }
-}
-
-// 生产环境配置 - 只输出错误和警告
-Logger.configure(.production())
-
-// 开发环境配置 - 详细输出
-Logger.configure(.development())
-
-// 把日志接入你自己的日志系统，而不是写到 stderr
-Logger.setOutputHandler { line in myLogger.info(line) }
-```
-
-### 加密 M3U8 支持
-
-AES-128 加密的流会自动解密：每个密钥只下载一次（与分片使用相同的请求头和重试策略），
-支持密钥轮换、显式 IV 以及按序列号推导的 IV；分片在进程内解密（Apple 平台使用
-CommonCrypto，Linux 使用可移植实现，Linux 上请使用 release 构建以获得完整速度）。
-SAMPLE-AES 交给 FFmpeg 处理；只提供 DRM（如 FairPlay）的流会给出明确的错误提示。
-
-如果密钥服务器要求 Referer 或 Cookie，可以添加请求头：
-
-```swift
-let config = DIConfiguration.performanceOptimized()
-    .addingHeaders(["Referer": "https://example.com/"])
 await M3U8Falcon.initialize(with: config)
 ```
 
-也可以通过 `DecryptionStrategy` 自行提供密钥：
+### 事件、后台下载与取消
+
+库本身不打印任何内容。进度和结果通过 `DownloadEvent` 回调，日志写到 stderr。
 
 ```swift
-// 使用密钥和IV的自定义AES-128解密
-try await M3U8Falcon.download(
-    url: encryptedVideoURL,
-    name: "encrypted-video",
-    strategy: .customAES128(
-        key: "0123456789abcdef0123456789abcdef",
-        iv: "0123456789abcdef0123456789abcdef"
-    )
-)
-
-// 仅使用密钥的自定义AES-128解密（IV从片段序列号派生）
-try await M3U8Falcon.download(
-    url: encryptedVideoURL,
-    name: "encrypted-video",
-    strategy: .customAES128(key: "0123456789abcdef0123456789abcdef")
-)
-```
-
-**密钥格式**：十六进制字符串（128位AES为32个字符）, 空格和`0x`前缀会自动移除
-
-### 后台下载、进度与取消
-
-```swift
-let handle = try await M3U8Falcon.startDownload(url: videoURL, name: "video")
-Task {
-    for await event in handle.events {
-        if case .progress(let p) = event { print("\(Int(p.progress * 100))%") }
+try await M3U8Falcon.download(url: videoURL, quality: .lowest) { event in
+    switch event {
+    case .variantSelected(let v): print("变体:", v.summary)
+    case .progress(let p):        print("\(p.completedSegments)/\(p.totalSegments)")
+    case .completed(let s):       print("已保存到", s.outputURL.path)
+    default: break
     }
 }
-// ……需要时可以取消：handle.cancel()（也会终止正在运行的 FFmpeg）
+
+// 或者在后台运行，随时取消
+let handle = try await M3U8Falcon.startDownload(url: videoURL, name: "video")
+Task { for await event in handle.events { /* … */ } }
+// handle.cancel()
 let summary = try await handle.result()
-print("已保存到 \(summary.outputURL.path)")
+
+// 把日志接入你自己的日志系统
+Logger.configure(.production())
+Logger.setOutputHandler { line in myLogger.info(line) }
 ```
 
----
+### 加密
 
-## 🧪 测试
+AES-128 流会自动解密：每个密钥只下载一次（使用相同的请求头和重试策略），分片在进程内解密（Apple 平台用 CommonCrypto，Linux 用可移植实现，Linux 上请使用 release 构建以获得完整速度）。只提供 DRM（如 FairPlay）的流会给出明确错误。也可以自行提供密钥：
 
-M3U8Falcon 使用 Swift Testing 框架进行全面的测试覆盖。
+```swift
+try await M3U8Falcon.download(
+    url: encryptedURL,
+    strategy: .customAES128(key: "0123456789abcdef0123456789abcdef")  // iv 可选
+)
+```
 
-### 运行测试
+### 解析
+
+```swift
+switch try await M3U8Falcon.parse(url: playlistURL) {
+case .master(let master): print("\(master.tags.streamTags.count) 个变体")
+case .media(let media):   print("\(media.tags.mediaSegments.count) 个分片")
+case .cancelled:          break
+}
+```
+
+## 🛠️ 开发
 
 ```bash
-# 运行所有测试
+git clone https://github.com/ftitreefly/m3u8-falcon.git && cd m3u8-falcon
+swift build
 swift test
+swift run m3u8-falcon https://example.com/video.m3u8 -v
 ```
 
----
+## 📚 文档
+
+[快速开始](Docs/QUICKSTART_zh.md) · [用户指南](Docs/USER_GUIDE_zh.md) · [开发者指南](Docs/DEVELOPER_GUIDE_zh.md) · [Linux 支持](Docs/LINUX_SUPPORT_zh.md) · [项目概览](Docs/PROJECT_OVERVIEW_zh.md) · [更新日志](CHANGELOG.md)
+
+问题与建议：[Issues](https://github.com/ftitreefly/m3u8-falcon/issues) · [Discussions](https://github.com/ftitreefly/m3u8-falcon/discussions)。如果这个项目对你有帮助，欢迎点个 ⭐️。
 
 ## 📄 许可证
 
-本项目采用MIT许可证 - 详见[LICENSE](LICENSE)文件。
+MIT，详见 [LICENSE](LICENSE)。
 
-### 第三方声明
+<details>
+<summary>第三方声明：go-swifty-m3u8（MIT）</summary>
 
-本项目包含改编自[go-swifty-m3u8](https://github.com/gal-orlanczyk/go-swifty-m3u8)的代码，该项目采用MIT许可证：
+本项目包含改编自 [go-swifty-m3u8](https://github.com/gal-orlanczyk/go-swifty-m3u8) 的代码：
 
 ```text
 Copyright (c) Gal Orlanczyk
@@ -355,6 +173,9 @@ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
 copies of the Software, and to permit persons to whom the Software is
 furnished to do so, subject to the following conditions:
 
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -364,22 +185,4 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
----
-
-## 🆘 支持与资源
-
-- **📖 完整文档**: [文档索引](Docs/README.md)
-- **🐛 问题反馈**: [GitHub Issues](https://github.com/ftitreefly/m3u8-falcon/issues)
-- **💬 讨论**: [GitHub Discussions](https://github.com/ftitreefly/m3u8-falcon/discussions)
-- **👥 开发者指南**: [开发者文档](Docs/DEVELOPER_GUIDE_zh.md)
-- **📝 更新日志**: [CHANGELOG.md](CHANGELOG.md)
-
----
-
-## 🌟 Star历史
-
-如果您觉得这个项目有帮助，请考虑在GitHub上给它一个star ⭐️！
-
----
-
-由M3U8Falcon团队用 ❤️ 制作
+</details>
