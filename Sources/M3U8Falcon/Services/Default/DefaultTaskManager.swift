@@ -40,6 +40,9 @@ public struct TaskInfo: Sendable {
     /// Decryption strategy for encrypted segments
     let decryptionStrategy: DecryptionStrategy
     
+    /// Variant to pick when the URL is a master playlist
+    let quality: DownloadQuality
+    
     /// Current status of the task
     var status: TaskStatus
     
@@ -249,6 +252,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             fileName: request.fileName,
             method: request.method,
             decryptionStrategy: request.decryptionStrategy,
+            quality: request.quality,
             status: TaskStatus.pending,
             startTime: Date(),
             metrics: TaskMetrics()
@@ -380,10 +384,16 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         
         // Step 1: Download (or read) M3U8 content
         let downloadStartTime = Date()
-        let (content, effectiveBaseUrl) = try await downloadAndParseContent(
+        var (content, effectiveBaseUrl) = try await downloadAndParseContent(
             taskInfo: taskInfo, verbose: verbose)
         guard !content.isEmpty else {
             throw ProcessingError.emptyContent()
+        }
+        
+        // Step 1b: Master playlist → pick a variant and continue with its media playlist
+        if M3U8Parser.detectPlaylistType(content) == .master {
+            (content, effectiveBaseUrl) = try await resolveMasterPlaylist(
+                content, baseURL: effectiveBaseUrl, quality: taskInfo.quality, verbose: verbose)
         }
         
         // Step 2: Parse playlist
@@ -438,6 +448,51 @@ public actor DefaultTaskManager: TaskManagerProtocol {
                 "Downloading from network: \(taskInfo.url.absoluteString)", category: .network)
             return (try await downloader.downloadContent(from: taskInfo.url), baseUrl)
         }
+    }
+    
+    /// Selects a variant from a master playlist and loads its media playlist.
+    /// 
+    /// - Parameters:
+    ///   - content: Master playlist text
+    ///   - baseURL: Base URL of the master playlist
+    ///   - quality: Which variant to pick
+    ///   - verbose: Whether to print the selected variant
+    /// - Returns: The variant's media playlist text and the base URL for its segments
+    /// - Throws: `ProcessingError.noUsableVariant` if no variant can be resolved,
+    ///   `ProcessingError.masterPlaylistsNotSupported` if the variant is itself a master playlist
+    private func resolveMasterPlaylist(
+        _ content: String, baseURL: URL, quality: DownloadQuality, verbose: Bool
+    ) async throws -> (String, URL) {
+        guard case .master(let master) = try parser.parseContent(content, baseURL: baseURL, type: .master),
+              let variant = master.preferredVariant(for: quality),
+              let variantURL = master.url(for: variant) else {
+            throw ProcessingError.noUsableVariant()
+        }
+        
+        logger.info(
+            "Master playlist with \(master.tags.streamTags.count) variant(s); selected \(variant.summary)",
+            category: .parsing)
+        if verbose {
+            print("▸ Selected variant \(variant.summary) (\(quality.rawValue) of \(master.tags.streamTags.count))")
+        }
+        if !master.separateAudioRenditions(for: variant).isEmpty {
+            print("⚠  The selected variant uses a separate audio rendition (AUDIO=\"\(variant.audio ?? "")\"); "
+                + "separate audio tracks are not downloaded yet, so the output may have no sound.")
+        }
+        
+        let variantContent: String
+        if variantURL.isFileURL {
+            variantContent = try fileSystem.content(at: variantURL)
+        } else {
+            variantContent = try await downloader.downloadContent(from: variantURL)
+        }
+        guard !variantContent.isEmpty else {
+            throw ProcessingError.emptyContent()
+        }
+        guard M3U8Parser.detectPlaylistType(variantContent) == .media else {
+            throw ProcessingError.masterPlaylistsNotSupported()
+        }
+        return (variantContent, variantURL.deletingLastPathComponent())
     }
     
     // MARK: - Segment Resolution & Local Playlist

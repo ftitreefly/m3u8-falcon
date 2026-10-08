@@ -202,6 +202,11 @@ m3u8-falcon https://example.com/video.m3u8 --name my-video
 # 下载到自定义目录
 m3u8-falcon https://example.com/video.m3u8 --output /path/to/videos
 
+# 主播放列表（master）：默认下载码率最高的变体
+m3u8-falcon https://example.com/master.m3u8
+# ……也可以选择最低的变体
+m3u8-falcon https://example.com/master.m3u8 --quality lowest
+
 # 使用自定义解密密钥下载加密的M3U8
 m3u8-falcon https://example.com/video.m3u8 --key 0123456789abcdef0123456789abcdef
 

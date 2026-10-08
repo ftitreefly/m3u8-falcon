@@ -57,6 +57,7 @@ struct DownloadCommand: AsyncParsableCommand {
         - Detailed download progress information
         - Error handling and retry mechanisms
         - Support for encrypted M3U8 files with custom AES-128 decryption (key and IV)
+        - Master playlists: the highest (or --quality lowest) variant is downloaded
         
         Downloaded files will be saved to the user's Downloads directory by default,
         or to a custom directory if specified with the --output option.
@@ -95,6 +96,12 @@ struct DownloadCommand: AsyncParsableCommand {
     /// including progress updates, file sizes, and timing information.
     @Flag(name: [.short, .long], help: "Show verbose output")
     var verbose: Bool = false
+    
+    /// Variant to download when the URL is a master playlist
+    /// 
+    /// Example: `--quality lowest`
+    @Option(name: [.short, .long], help: "Variant to pick from a master playlist: highest or lowest")
+    var quality: DownloadQuality = .highest
     
     /// Custom AES-128 decryption key (hex string)
     /// 
@@ -189,7 +196,8 @@ struct DownloadCommand: AsyncParsableCommand {
                 savedDirectory: outputDirectory,
                 name: name,
                 strategy: strategy,
-                verbose: verbose
+                verbose: verbose,
+                quality: quality
             )
             if verbose { 
                 OutputFormatter.printSuccess("Download completed!")
@@ -216,6 +224,23 @@ struct DownloadCommand: AsyncParsableCommand {
             throw ExitCode.failure
         }
     }
+}
+
+// MARK: - Argument Parsing
+
+extension DownloadQuality: ExpressibleByArgument {
+    public init?(argument: String) {
+        switch argument.lowercased() {
+        case "highest", "best", "high":
+            self = .highest
+        case "lowest", "worst", "low":
+            self = .lowest
+        default:
+            return nil
+        }
+    }
+
+    public static var allValueStrings: [String] { ["highest", "lowest"] }
 }
 
 // MARK: - Output Helpers

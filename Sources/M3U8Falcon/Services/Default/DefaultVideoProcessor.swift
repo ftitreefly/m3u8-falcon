@@ -121,10 +121,11 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
         // Use FFmpeg with optimized parameters
         let arguments = buildConcatSegmentsFFmpegArguments(concatFile: concatFile, outputFile: outputFile)
 
-        _ = try await commandExecutor.execute(
+        try await executeFFmpeg(
             command: ffmpegCommand,
             arguments: arguments,
-            workingDirectory: directory.path
+            workingDirectory: directory.path,
+            retryTransientFailures: false
         )
     }
     
@@ -147,30 +148,22 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
             throw ProcessingError.ffmpegNotFound()
         }
         
-        var arguments = [
+        // Global options must precede the first input; `-c copy` does no decoding,
+        // so hardware acceleration has no effect and is not requested.
+        let arguments = globalFFmpegArguments() + [
             "-y", // Overwrite output file
             "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
             "-allowed_extensions", "ALL",
             "-i", url.path,
-            "-c", "copy"
+            "-c", "copy",
+            outputURL.path
         ]
         
-        // Add hardware acceleration if available
-        if await checkHardwareAcceleration() {
-            arguments.append(contentsOf: ["-hwaccel", "auto"])
-        }
-        
-        arguments.append(outputURL.path)
-
-        // Only set verbose mode when explicitly needed for debugging
-        if configuration.logLevel >= .verbose {
-            arguments.append(contentsOf: ["-v", "verbose"])
-        }
-        
-        try await executeFFmpegWithRetry(
+        try await executeFFmpeg(
             command: ffmpegCommand,
             arguments: arguments,
-            workingDirectory: outputURL.deletingLastPathComponent().path
+            workingDirectory: outputURL.deletingLastPathComponent().path,
+            retryTransientFailures: false
         )
     }
     
@@ -197,21 +190,33 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
         let formatM3U8File = try formatDecryptLocalM3U8File(url: m3u8File)
 
         do {
-            // Method 1 - try formatM3U8File
-            let arguments = await buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: formatM3U8File, outputFile: outputFile)
-            try await executeFFmpegWithRetry(
+            // Method 1 - playlist rewritten to reference the local segment files
+            let arguments = buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: formatM3U8File, outputFile: outputFile)
+            try await executeFFmpeg(
                 command: ffmpegCommand,
                 arguments: arguments,
-                workingDirectory: directory.path
+                workingDirectory: directory.path,
+                retryTransientFailures: true // key URIs may be fetched over the network
             )
-        } catch {
-            // Method 2 - try ffmpeg buildin request
-            let arguments = await buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: m3u8File, outputFile: outputFile)
-            try await executeFFmpegWithRetry(
-                command: ffmpegCommand,
-                arguments: arguments,
-                workingDirectory: directory.path
+        } catch let primaryError {
+            // Method 2 - let FFmpeg resolve the original playlist itself
+            Logger.debug(
+                "Decrypt with local playlist failed, retrying with original playlist: \(primaryError.localizedDescription)",
+                category: .processing
             )
+            let arguments = buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: m3u8File, outputFile: outputFile)
+            do {
+                try await executeFFmpeg(
+                    command: ffmpegCommand,
+                    arguments: arguments,
+                    workingDirectory: directory.path,
+                    retryTransientFailures: true
+                )
+            } catch {
+                Logger.debug("Fallback decrypt also failed: \(error.localizedDescription)", category: .processing)
+                // The local-playlist attempt is the authoritative one; report its error.
+                throw primaryError
+            }
         }
     }
 
@@ -261,55 +266,42 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
     
     // MARK: - Private Optimized Methods
     
-    /// Executes an FFmpeg command with retry logic for timeout errors
+    /// Executes an FFmpeg command, optionally retrying transient (network) failures.
     /// 
-    /// Since FFmpeg may request network resources (e.g., when processing M3U8 playlists
-    /// with remote segments), this method implements retry logic with exponential backoff
-    /// to handle transient network timeouts.
+    /// Deterministic failures (bad arguments, corrupt input, missing files) are not
+    /// retried. When the command ultimately fails, the thrown error carries FFmpeg's
+    /// real exit code and stderr instead of a generic message.
     /// 
     /// - Parameters:
     ///   - command: The FFmpeg command path
     ///   - arguments: Command arguments
     ///   - workingDirectory: Working directory for the command
-    ///   - maxRetries: Maximum number of retry attempts (default: 3)
+    ///   - retryTransientFailures: Whether to retry failures that look network-related
+    ///   - maxRetries: Maximum number of retry attempts for transient failures (default: 2)
     /// 
-    /// - Throws: ProcessingError if all retries are exhausted
-    private func executeFFmpegWithRetry(
+    /// - Throws: `ProcessingError.commandFailed` with FFmpeg's stderr, or the executor's
+    ///   own error if the process could not be launched
+    private func executeFFmpeg(
         command: String,
         arguments: [String],
         workingDirectory: String?,
-        maxRetries: Int = 3
+        retryTransientFailures: Bool,
+        maxRetries: Int = 2
     ) async throws {
         let useVerboseLogging = configuration.logLevel >= .verbose
+        var attempt = 0
         
-        for attempt in 0...maxRetries {
-            do {
-                // Always use executeWithResult to get both stdout and stderr
-                let result = try await commandExecutor.executeWithResult(
-                    command: command,
-                    arguments: arguments,
-                    workingDirectory: workingDirectory
-                )
-                
-                guard result.isSuccess else {
-                    // Log stderr output on failure (always useful for debugging)
-                    if !result.stderr.isEmpty && useVerboseLogging {
-                        Logger.verbose("FFmpeg error:\n\(result.stderr)", category: .processing)
-                    }
-                    throw ProcessingError.commandFailed(
-                        command: command,
-                        exitCode: result.exitCode,
-                        output: result.stdout,
-                        error: result.stderr
-                    )
-                }
-                
-                // Log FFmpeg verbose output from stderr when verbose mode is enabled
+        while true {
+            let result = try await commandExecutor.executeWithResult(
+                command: command,
+                arguments: arguments,
+                workingDirectory: workingDirectory
+            )
+            
+            if result.isSuccess {
                 if !result.stderr.isEmpty && useVerboseLogging {
                     Logger.verbose("FFmpeg output:\n\(result.stderr)", category: .processing)
                 }
-                
-                // Success - log if retried
                 if attempt > 0 {
                     Logger.info(
                         "FFmpeg command succeeded after \(attempt) retry attempt(s)",
@@ -317,28 +309,50 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
                     )
                 }
                 return
-                
-            } catch {
-                if attempt < maxRetries {
-                    let delay = min(0.5 * pow(2.0, Double(attempt)), 5.0)
-                    Logger.debug(
-                        "FFmpeg command failed (attempt \(attempt + 1)/\(maxRetries + 1)): \(error.localizedDescription). Retrying in \(String(format: "%.1f", delay))s...",
-                        category: .processing
-                    )
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                } else {
-                    break
-                }
             }
+            
+            if !result.stderr.isEmpty && useVerboseLogging {
+                Logger.verbose("FFmpeg error:\n\(result.stderr)", category: .processing)
+            }
+            let failure = ProcessingError.commandFailed(
+                command: command,
+                exitCode: result.exitCode,
+                output: result.stdout,
+                error: result.stderr
+            )
+            
+            guard retryTransientFailures,
+                  attempt < maxRetries,
+                  Self.isTransientFFmpegFailure(stderr: result.stderr) else {
+                throw failure
+            }
+            
+            let delay = min(0.5 * pow(2.0, Double(attempt)), 5.0)
+            attempt += 1
+            Logger.debug(
+                "FFmpeg transient failure (attempt \(attempt)/\(maxRetries + 1)), retrying in \(String(format: "%.1f", delay))s",
+                category: .processing
+            )
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
         }
-        
-        // All retries exhausted
-        throw ProcessingError.commandFailed(
-            command: command,
-            exitCode: -1,
-            output: "",
-            error: "Unknown error after \(maxRetries + 1) attempts"
-        )
+    }
+    
+    /// Heuristically decides whether an FFmpeg failure is caused by a transient network problem.
+    static func isTransientFFmpegFailure(stderr: String) -> Bool {
+        let text = stderr.lowercased()
+        let markers = [
+            "connection timed out",
+            "operation timed out",
+            "connection reset",
+            "connection refused",
+            "network is unreachable",
+            "temporarily unavailable",
+            "temporary failure in name resolution",
+            "server returned 5",
+            "server returned 429",
+            "i/o timeout",
+        ]
+        return markers.contains { text.contains($0) }
     }
     
     /// Finds all video segment files in the specified directory
@@ -394,11 +408,28 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
         fileListContent.reserveCapacity(capacity)
         
         for segment in segments {
-            fileListContent += "file '\(segment.lastPathComponent)'\n"
+            fileListContent += "file '\(Self.escapeConcatPath(segment.lastPathComponent))'\n"
         }
         
         try fileListContent.write(to: concatURL, atomically: true, encoding: .utf8)
         return concatURL
+    }
+    
+    /// Escapes a path for FFmpeg's concat demuxer (`file '...'` lines).
+    /// 
+    /// Inside single quotes nothing can be escaped, so a literal `'` is written as `'\''`
+    /// (close quote, escaped quote, reopen quote).
+    static func escapeConcatPath(_ path: String) -> String {
+        path.replacingOccurrences(of: "'", with: "'\\''")
+    }
+    
+    /// Global FFmpeg options; they must appear before the first `-i`.
+    /// 
+    /// `-nostdin` prevents FFmpeg from consuming the parent's stdin (e.g. when the
+    /// CLI itself was fed a URL through a pipe).
+    func globalFFmpegArguments() -> [String] {
+        let level = configuration.logLevel >= .verbose ? "verbose" : "error"
+        return ["-hide_banner", "-nostdin", "-loglevel", level]
     }
     
     /// Builds optimized FFmpeg arguments for segment combination
@@ -412,29 +443,17 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
     /// 
     /// - Returns: An array of FFmpeg command-line arguments
     private func buildConcatSegmentsFFmpegArguments(concatFile: URL, outputFile: URL) -> [String] {
-        var arguments = [
+        globalFFmpegArguments() + [
+            "-y", // Overwrite output file
+            "-fflags", "+genpts", // input option: must precede -i
             "-f", "concat",
             "-safe", "0",
             "-i", concatFile.path,
             "-c", "copy",
-            "-y", // Overwrite output file
             "-avoid_negative_ts", "make_zero",
-            "-fflags", "+genpts"
+            "-movflags", "+faststart",
+            outputFile.path
         ]
-        
-        arguments.append(contentsOf: [
-            "-movflags", "+faststart"
-        ])
-        
-        arguments.append(outputFile.path)
-        
-        // Only set verbose mode when explicitly needed for debugging
-        // FFmpeg's default log level is "info" which is sufficient for normal operation
-        if configuration.logLevel >= .verbose {
-            arguments.append(contentsOf: ["-v", "verbose", "-stats"])
-        }   
-
-        return arguments
     }
 
     /// Builds optimized FFmpeg arguments for decrypting and combining video segments
@@ -447,53 +466,14 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
     ///   - outputFile: The URL of the output video file
     /// 
     /// - Returns: An array of FFmpeg command-line arguments
-    private func buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: URL, outputFile: URL) async -> [String] {
-        var arguments = [
+    func buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: URL, outputFile: URL) -> [String] {
+        globalFFmpegArguments() + [
             "-y", // Overwrite output file
             "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
-            "-allowed_extensions", "ALL"
-        ]
-        
-        if await checkHardwareAcceleration() {
-            arguments.append(contentsOf: ["-hwaccel", "auto"])
-        }
-        
-        arguments.append(contentsOf: [
+            "-allowed_extensions", "ALL",
             "-i", m3u8File.path,
             "-c", "copy",
             outputFile.path
-        ])
-        
-        // Only set verbose mode when explicitly needed for debugging
-        // FFmpeg's default log level is "info" which is sufficient for normal operation
-        if configuration.logLevel >= .verbose {
-            arguments.append(contentsOf: ["-v", "verbose", "-stats"])
-        }
-        
-        return arguments
-    }
-    
-    /// Checks if hardware acceleration is available for video processing
-    /// 
-    /// This method queries FFmpeg to determine if hardware acceleration
-    /// is available on the current system.
-    /// 
-    /// - Returns: `true` if hardware acceleration is available, `false` otherwise
-    private func checkHardwareAcceleration() async -> Bool {
-        // Check if hardware acceleration is available
-        do {
-            guard let ffmpegCommand = configuration.ffmpegPath else {
-                return false
-            }
-            
-            let result = try await commandExecutor.execute(
-                command: ffmpegCommand,
-                arguments: ["-hwaccels"],
-                workingDirectory: nil
-            )
-            return result.contains("videotoolbox") || result.contains("vaapi")
-        } catch {
-            return false
-        }
+        ]
     }
 }

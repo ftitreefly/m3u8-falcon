@@ -334,6 +334,9 @@ public struct TaskRequest: Sendable {
     /// Decryption strategy for encrypted segments
     public let decryptionStrategy: DecryptionStrategy
     
+    /// Variant to pick when `url` is a master playlist (ignored for media playlists)
+    public let quality: DownloadQuality
+    
     /// Initializes a new task request
     /// 
     /// - Parameters:
@@ -344,6 +347,7 @@ public struct TaskRequest: Sendable {
     ///   - method: The download method (web or local)
     ///   - verbose: Whether to output detailed information during the download process
     ///   - decryptionStrategy: Decryption strategy for encrypted segments
+    ///   - quality: Variant to pick when `url` is a master playlist (default: `.highest`)
     public init(
         url: URL,
         baseUrl: URL? = nil,
@@ -351,7 +355,8 @@ public struct TaskRequest: Sendable {
         fileName: String? = nil,
         method: Method,
         verbose: Bool = false,
-        decryptionStrategy: DecryptionStrategy = .normal
+        decryptionStrategy: DecryptionStrategy = .normal,
+        quality: DownloadQuality = .highest
     ) {
         self.url = url
         self.baseUrl = baseUrl
@@ -360,6 +365,7 @@ public struct TaskRequest: Sendable {
         self.method = method
         self.verbose = verbose
         self.decryptionStrategy = decryptionStrategy
+        self.quality = quality
     }
 }
 

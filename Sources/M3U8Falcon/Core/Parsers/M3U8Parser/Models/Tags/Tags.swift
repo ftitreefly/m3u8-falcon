@@ -212,9 +212,10 @@ public class EXT_X_STREAM_INF: BaseAttributedTag, MultilineTag, @unchecked Senda
             TagParamsKeys.attributesCount: 2,
             TagParamsKeys.attributesSeperator: ",",
             TagParamsKeys.attributesExtrasToRemove: ["\""],
+            // RFC 8216 §4.3.4.2: only BANDWIDTH is required; RESOLUTION is optional
+            // (e.g. audio-only variants).
             TagParamsKeys.attributesKeys: [
-                EXT_X_STREAM_INF.bandwidthAttributeKey,
-                EXT_X_STREAM_INF.resolutionAttributeKey
+                EXT_X_STREAM_INF.bandwidthAttributeKey
             ]
         ]
         let multiline = text.components(separatedBy: .newlines)
@@ -257,7 +258,7 @@ public class EXT_X_MEDIA: BaseAttributedTag, @unchecked Sendable {
     static let uriAttributeKey = "URI"
     
     public var mediaType: MediaType {
-        return MediaType(rawValue: self.attributes[EXT_X_MEDIA.typeAttributeKey]!) ?? .invalid // should never reach invalid
+        return MediaType(rawValue: self.attributes[EXT_X_MEDIA.typeAttributeKey] ?? "") ?? .invalid
     }
     
     public var groupId: String {

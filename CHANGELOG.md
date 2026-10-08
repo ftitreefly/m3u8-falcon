@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Master Playlist Support**: Master playlists are detected automatically; the highest-bandwidth variant is downloaded by default (`--quality lowest` / `DownloadQuality.lowest` picks the lowest). Variant URLs resolve relative to the master playlist, for both web and local sources. A warning is printed when the chosen variant uses a separate audio rendition (not downloaded yet).
+- **`quality` Parameter**: `M3U8Falcon.download(..., quality:)`, `TaskRequest.quality` and CLI `-q/--quality`.
+- **Playlist Type Detection**: `M3U8Falcon.parse()` now returns `.master` for master playlists (previously they were parsed as empty media playlists).
+- `FFmpegInvocationTests` and `MasterPlaylistTests` suites; `scripts/test.sh` for running tests with Command Line Tools only.
+- `RegressionTests` suite (16 tests) covering the fixes above.
+
 ### Fixed
+- **FFmpeg Argument Order**: Global options (`-hide_banner -nostdin -loglevel`) and input options (`-fflags +genpts`) now precede `-i`; the output path is always last. Previously `-v verbose` was appended after the output (ignored) and `decryptSegment` placed `-hwaccel` after `-i` (rejected by FFmpeg).
+- **Pointless Hardware-Acceleration Probe Removed**: Stream copy (`-c copy`) does not decode, so `-hwaccel` had no effect while costing an extra `ffmpeg -hwaccels` run per call.
+- **FFmpeg Errors No Longer Swallowed**: Failures now surface FFmpeg's real exit code and stderr (tail-truncated) instead of "Unknown error after N attempts". Only network-related failures are retried; deterministic ones fail immediately. When both decrypt strategies fail, the error of the local-playlist attempt is reported.
+- **Concat List Escaping**: Single quotes in segment file names are escaped for FFmpeg's concat demuxer.
+- **Quoted Attribute Values**: Attribute lists are split on commas outside quotes only, so values like `CODECS="avc1.4d401f,mp4a.40.2"` or key URIs containing commas are no longer truncated.
+- **Optional `RESOLUTION`**: `#EXT-X-STREAM-INF` only requires `BANDWIDTH` (RFC 8216); audio-only variants are no longer dropped.
+- **Shared Temporary Directories**: `createTemporaryDirectory` never returns an existing directory anymore (names include a UUID and creation fails on collision). Concurrent downloads of the same URL started within the same millisecond previously shared — and deleted — one working directory.
 - **Concurrent Task Isolation**: Each download task now uses its own working directory instead of a shared actor property, so concurrent tasks no longer overwrite each other's temporary directory across suspension points.
 - **Segment File-Name Collisions**: Segments are saved under index-based names (`segment_000000.ts`, ...) instead of the remote `lastPathComponent`, so URLs like `video.ts?part=1` / `video.ts?part=2` no longer overwrite each other, and remote names cannot escape the working directory.
 - **CRLF / BOM Playlists**: The parser now accepts CRLF and CR line endings and a leading UTF-8 BOM; previously CRLF playlists lost every segment URI.
@@ -19,9 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **DI Reconfiguration**: Calling `initialize(with:)` again now replaces cached singletons (configuration, network client, task manager) instead of silently keeping the first ones.
 - **Zero Concurrent Tasks**: `maxConcurrentTasks` is clamped to at least 1; with `maxConcurrentDownloads < 4` every task was previously rejected.
 - **Linux Build**: Added the missing `FoundationNetworking` import in `NetworkError.swift`.
-
-### Added
-- `RegressionTests` suite (16 tests) covering the fixes above.
 
 ## [1.3.2] - 2026-05-21
 

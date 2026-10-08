@@ -113,24 +113,49 @@ extension AttributedTag {
     /// - Returns: The attributes of playlist line. if no attributes found returns nil.
     static func getAttributes(from tagDataText: String, seperatedBy seperator: String, extrasToRemove: [String]? = nil) -> [String: String] {
         var attributes = [String: String]()
-        // a mutable copy of the line tag text value so we can extract data from it.
-        var mutableText = tagDataText
-        // remove extras
-        if let extrasToRemove = extrasToRemove {
-            for extraToRemove in extrasToRemove {
-                mutableText = mutableText.replacingOccurrences(of: extraToRemove, with: "")
-            }
-        }
-        // get the raw attributes that are seperated by the seperator.
-        let rawAttributes = mutableText.components(separatedBy: seperator)
+        // Split on the separator only outside double quotes (RFC 8216 attribute lists):
+        // quoted values such as CODECS="avc1.4d401f,mp4a.40.2" or URIs may contain commas.
+        let rawAttributes = splitOutsideQuotes(tagDataText, separator: seperator)
         for rawAttribute in rawAttributes {
             guard let equationRange = rawAttribute.range(of: "=") else { continue }
-            let attributeKey = String(rawAttribute[..<equationRange.lowerBound])
-            let attributeValue = String(rawAttribute[equationRange.upperBound...])
+            let attributeKey = rawAttribute[..<equationRange.lowerBound]
+                .trimmingCharacters(in: .whitespaces)
+            var attributeValue = String(rawAttribute[equationRange.upperBound...])
+                .trimmingCharacters(in: .whitespaces)
+            // remove extras (e.g. surrounding quotes) from the value only
+            if let extrasToRemove = extrasToRemove {
+                for extraToRemove in extrasToRemove {
+                    attributeValue = attributeValue.replacingOccurrences(of: extraToRemove, with: "")
+                }
+            }
+            guard !attributeKey.isEmpty else { continue }
             attributes[attributeKey] = attributeValue
         }
 
         return attributes
+    }
+
+    /// Splits `text` on `separator`, ignoring separators inside double-quoted strings.
+    static func splitOutsideQuotes(_ text: String, separator: String) -> [String] {
+        guard separator.count == 1, let separatorChar = separator.first else {
+            return text.components(separatedBy: separator)
+        }
+        var parts: [String] = []
+        var current = ""
+        var inQuotes = false
+        for char in text {
+            if char == "\"" {
+                inQuotes.toggle()
+                current.append(char)
+            } else if char == separatorChar && !inQuotes {
+                parts.append(current)
+                current = ""
+            } else {
+                current.append(char)
+            }
+        }
+        parts.append(current)
+        return parts
     }
 
     func validateIntegrity(requiredAttributes: [String]) throws {    

@@ -81,6 +81,8 @@ public struct M3U8Falcon {
     ///     Use `.customAES128(key:iv:)` for AES-128 encrypted streams with custom key/IV.
     ///   - verbose: Whether to output detailed operation-specific information (progress updates, etc.).
     ///     Note: This controls operation-specific output only. For Logger verbosity, use `DIConfiguration.logLevel` in `initialize()`.
+    ///   - quality: Which variant to download when `url` is a master playlist (default: `.highest`).
+    ///     Ignored for media playlists.
     /// - Precondition: `initialize()` must be called before calling this method.
     /// - Precondition: When `method == .web`, network connectivity is required.
     /// - Precondition: When `method == .local`, `url` must point to a readable local `.m3u8` file.
@@ -130,7 +132,8 @@ public struct M3U8Falcon {
         savedDirectory: URL? = nil,
         name: String? = nil,
         strategy: DecryptionStrategy? = nil,
-        verbose: Bool = false
+        verbose: Bool = false,
+        quality: DownloadQuality = .highest
     ) async throws {
         guard await GlobalDependencies.shared.isConfigured() else {
             throw ConfigurationError.notInitialized()
@@ -151,7 +154,8 @@ public struct M3U8Falcon {
             fileName: name,
             method: method,
             verbose: verbose,
-            decryptionStrategy: decryptionStrategy
+            decryptionStrategy: decryptionStrategy,
+            quality: quality
         )
 
         let taskManager = try await GlobalDependencies.shared.resolve(TaskManagerProtocol.self)
@@ -169,7 +173,9 @@ public struct M3U8Falcon {
     /// - Precondition: `initialize()` must be called before calling this method.
     /// - Precondition: When `method == .local`, `url` must be a readable file URL.
     /// 
-    /// - Returns: A `M3U8Parser.ParserResult` containing the parsed playlist data
+    /// - Returns: A `M3U8Parser.ParserResult` containing the parsed playlist data.
+    ///   The playlist type is detected from the content: master playlists (with
+    ///   `#EXT-X-STREAM-INF` variants) return `.master`, all others `.media`.
     /// 
     /// - Throws: 
     ///   - `ConfigurationError.notInitialized()` if `initialize()` has not been called
@@ -221,11 +227,13 @@ public struct M3U8Falcon {
             if case .local = method {
                 let localFileContent = try fileSystem.content(at: url)
                 baseURL = url.deletingLastPathComponent()
-                return try parser.parseContent(localFileContent, baseURL: baseURL, type: .media)
+                return try parser.parseContent(
+                    localFileContent, baseURL: baseURL, type: M3U8Parser.detectPlaylistType(localFileContent))
             } else {
                 let content = try await downloader.downloadContent(from: url)
                 baseURL = method.baseURL ?? url.deletingLastPathComponent()
-                return try parser.parseContent(content, baseURL: baseURL, type: .media)
+                return try parser.parseContent(
+                    content, baseURL: baseURL, type: M3U8Parser.detectPlaylistType(content))
             }
         } catch let error as ParsingError {
             // Re-throw ParsingError as-is to preserve error details

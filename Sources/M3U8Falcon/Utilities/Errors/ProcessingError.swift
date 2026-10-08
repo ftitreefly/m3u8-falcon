@@ -16,7 +16,7 @@ import Foundation
 /// - 4002: Conversion/processing failed
 /// - 4003: Corrupted source file
 /// - 4004: Operation cancelled
-/// - 4005: Master playlists not supported
+/// - 4005: Nested master playlists not supported
 /// - 4007: Empty content
 /// - 4008: No valid segments
 /// - 4009: FFmpeg not found
@@ -29,6 +29,7 @@ import Foundation
 /// - 4016: Command execution failed
 /// - 4017: Invalid command
 /// - 4018: Platform-specific error
+/// - 4019: Master playlist has no usable variant
 public struct ProcessingError: M3U8FalconError {
     public let domain = "M3U8Falcon.Processing"
     public let code: Int
@@ -42,7 +43,7 @@ public struct ProcessingError: M3U8FalconError {
         case 4002: return "Verify FFmpeg is installed and supports the required codecs."
         case 4003: return "Ensure the source files are not corrupted."
         case 4004: return "Check if the process was interrupted and retry."
-        case 4005: return "Master playlists are not supported yet."
+        case 4005: return "Pass the URL of a media playlist (one that lists segments) instead."
         case 4007: return "The downloaded content is empty."
         case 4008: return "No valid segments were found."
         case 4009: return "FFmpeg command was not found."
@@ -55,6 +56,7 @@ public struct ProcessingError: M3U8FalconError {
         case 4016: return "Check the command arguments and ensure the executable exists and is accessible."
         case 4017: return "Verify the command path and ensure it is executable."
         case 4018: return "Check system resources and permissions."
+        case 4019: return "The master playlist does not list any usable variant stream; check the URL."
         default: return "Verify external tools are installed and retry the operation."
         }
     }
@@ -115,8 +117,17 @@ public struct ProcessingError: M3U8FalconError {
         ProcessingError(
             code: 4005,
             underlyingError: nil,
-            message: "Master playlists not supported yet",
+            message: "Nested master playlists are not supported (a variant points to another master playlist)",
             operation: "download"
+        )
+    }
+
+    public static func noUsableVariant() -> ProcessingError {
+        ProcessingError(
+            code: 4019,
+            underlyingError: nil,
+            message: "Master playlist contains no usable variant stream",
+            operation: "variant selection"
         )
     }
 
@@ -207,10 +218,15 @@ public struct ProcessingError: M3U8FalconError {
         output: String,
         error: String
     ) -> ProcessingError {
-        ProcessingError(
+        // Keep the tail: tools like FFmpeg print the actual failure reason last,
+        // and verbose stderr can be very large.
+        let maxLength = 4000
+        let trimmed = error.trimmingCharacters(in: .whitespacesAndNewlines)
+        let details = trimmed.count > maxLength ? "…" + trimmed.suffix(maxLength) : trimmed
+        return ProcessingError(
             code: 4016,
             underlyingError: nil,
-            message: "Command '\(command)' failed with exit code \(exitCode): \(error.isEmpty ? "No error output" : error)",
+            message: "Command '\(command)' failed with exit code \(exitCode): \(details.isEmpty ? "No error output" : details)",
             operation: "command execution"
         )
     }

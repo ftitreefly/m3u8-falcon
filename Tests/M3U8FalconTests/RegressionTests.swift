@@ -299,6 +299,36 @@ struct TaskManagerRegressionTests {
         }
     }
 
+    @Test("Concurrent downloads of the same URL never share a working directory")
+    func sameURLConcurrentTasks() async throws {
+        let network = MockNetworkClient()
+        let url = registerCollidingPlaylist(on: network, host: "same.test", payloads: ["s1", "s2", "s3"])
+        let output = try makeOutputDirectory()
+        defer { try? FileManager.default.removeItem(at: output) }
+
+        let fileSystem = RecordingFileSystem()
+        let processor = ConcatenatingVideoProcessor(delayNanoseconds: 50_000_000)
+        let manager = makeTaskManager(network: network, processor: processor, fileSystem: fileSystem)
+
+        async let first: Void = manager.createTask(request(url, to: output, name: "copy1"))
+        async let second: Void = manager.createTask(request(url, to: output, name: "copy2"))
+        _ = try await (first, second)
+
+        for name in ["copy1.mp4", "copy2.mp4"] {
+            let data = try Data(contentsOf: output.appendingPathComponent(name))
+            #expect(String(decoding: data, as: UTF8.self) == "s1s2s3", "\(name) is corrupted")
+        }
+        #expect(Set(fileSystem.created).count == 2, "same URL must still get two directories")
+    }
+
+    @Test("Temporary directories are unique even for the same salt")
+    func uniqueTemporaryDirectories() throws {
+        let fileSystem = DefaultFileSystemService()
+        let dirs = try (0..<50).map { _ in try fileSystem.createTemporaryDirectory("https://same.test/index.m3u8") }
+        defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
+        #expect(Set(dirs).count == 50)
+    }
+
     @Test("Working directory is removed when the task fails")
     func cleanupOnFailure() async throws {
         let network = MockNetworkClient()

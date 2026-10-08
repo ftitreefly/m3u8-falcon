@@ -178,6 +178,11 @@ m3u8-falcon https://example.com/video.m3u8 --name my-video
 # Download to custom directory
 m3u8-falcon https://example.com/video.m3u8 --output /path/to/videos
 
+# Master playlist: the highest-bandwidth variant is downloaded by default
+m3u8-falcon https://example.com/master.m3u8
+# ...or pick the lowest one
+m3u8-falcon https://example.com/master.m3u8 --quality lowest
+
 # Download encrypted M3U8 with custom decryption key
 m3u8-falcon https://example.com/video.m3u8 --key 0123456789abcdef0123456789abcdef
 
