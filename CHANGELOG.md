@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Concurrent Task Isolation**: Each download task now uses its own working directory instead of a shared actor property, so concurrent tasks no longer overwrite each other's temporary directory across suspension points.
+- **Segment File-Name Collisions**: Segments are saved under index-based names (`segment_000000.ts`, ...) instead of the remote `lastPathComponent`, so URLs like `video.ts?part=1` / `video.ts?part=2` no longer overwrite each other, and remote names cannot escape the working directory.
+- **CRLF / BOM Playlists**: The parser now accepts CRLF and CR line endings and a leading UTF-8 BOM; previously CRLF playlists lost every segment URI.
+- **Tags Between `#EXTINF` and URI**: Tags such as `#EXT-X-PROGRAM-DATE-TIME`, `#EXT-X-DISCONTINUITY` or `#EXT-X-KEY` placed between `#EXTINF` and its URI no longer replace the segment URI.
+- **Invalid Segment URIs**: Unresolvable segment URIs now raise `ProcessingError.invalidURL` instead of being silently dropped (which produced incomplete videos); unescaped spaces are percent-encoded.
+- **Temporary Directory Leak**: The working directory is now removed when a task fails, not only on success.
+- **Output File Overwrite / False Success**: When the output name is taken, `name_1`, `name_2`, ... are tried until a free name is found; copy failures are propagated instead of printing "File saved".
+- **Local Encrypted Playlists**: The local playlist used for decrypt+combine is now written for `.local` sources too, with relative key/init URIs made absolute.
+- **DI Reconfiguration**: Calling `initialize(with:)` again now replaces cached singletons (configuration, network client, task manager) instead of silently keeping the first ones.
+- **Zero Concurrent Tasks**: `maxConcurrentTasks` is clamped to at least 1; with `maxConcurrentDownloads < 4` every task was previously rejected.
+- **Linux Build**: Added the missing `FoundationNetworking` import in `NetworkError.swift`.
+
+### Added
+- `RegressionTests` suite (16 tests) covering the fixes above.
+
 ## [1.3.2] - 2026-05-21
 
 ### Added

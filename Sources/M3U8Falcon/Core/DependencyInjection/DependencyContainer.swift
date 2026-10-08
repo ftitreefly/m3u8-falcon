@@ -191,11 +191,15 @@ private final class Storage: @unchecked Sendable {
     ///   - factory: Factory closure that creates the service
     /// 
     /// - Note: The singleton factory ensures thread-safe lazy initialization.
+    ///   Registering again for the same type discards the previously cached instance.
     ///   The lock is held during the singleton check and creation to prevent race conditions.
     func registerSingleton<T>(_ type: T.Type, factory: @escaping @Sendable () -> T) {
         let key = ObjectIdentifier(type)
         lock.lock()
         defer { lock.unlock() }
+        // Re-registering invalidates any cached instance, so that reconfiguring the
+        // container (e.g. calling `M3U8Falcon.initialize(with:)` again) takes effect.
+        singletons.removeValue(forKey: key)
         factories[key] = { [weak self] in
             guard let self else { return factory() }
             
@@ -409,7 +413,7 @@ private extension DependencyContainer {
                 processor: processor,
                 fileSystem: fileSystem,
                 configuration: configuration,
-                maxConcurrentTasks: configuration.maxConcurrentDownloads / 4,
+                maxConcurrentTasks: max(1, configuration.maxConcurrentDownloads / 4),
                 networkClient: networkClient,
                 logger: logger
             )

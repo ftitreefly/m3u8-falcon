@@ -183,7 +183,7 @@ public class M3U8Parser {
       return .cancelled
     }
     
-    var lines = params.playlist.components(separatedBy: .newlines)
+    var lines = Self.normalizedLines(params.playlist)
     var lineIndex = 0
     
     let tagTypes = params.playlistType.handledTagTypes
@@ -248,6 +248,60 @@ public class M3U8Parser {
     }
   }
   
+  /**
+   * Splits playlist text into normalized logical lines.
+   *
+   * - Accepts LF, CRLF and CR line endings (CRLF must not produce empty phantom lines).
+   * - Trims surrounding whitespace and drops blank lines.
+   * - Moves each segment URI directly after its `#EXTINF` line. RFC 8216 allows other
+   *   tags (e.g. `#EXT-X-PROGRAM-DATE-TIME`, `#EXT-X-DISCONTINUITY`, `#EXT-X-KEY`)
+   *   between `#EXTINF` and the URI; those tags are kept and emitted right after the URI.
+   *
+   * The output is used both by the parser and by callers that rewrite the playlist,
+   * so the N-th URI line after an `#EXTINF` always corresponds to the N-th media segment.
+   */
+  static func normalizedLines(_ playlist: String) -> [String] {
+    let unified = playlist
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+    var raw = unified
+      .split(separator: "\n", omittingEmptySubsequences: true)
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty }
+    // Strip a leading UTF-8 BOM if present
+    if let first = raw.first, first.hasPrefix("\u{FEFF}") {
+      raw[0] = String(first.dropFirst())
+    }
+
+    var result: [String] = []
+    result.reserveCapacity(raw.count)
+    var index = 0
+    while index < raw.count {
+      let line = raw[index]
+      guard line.hasPrefix(EXTINF.tag) else {
+        result.append(line)
+        index += 1
+        continue
+      }
+      // Find the URI belonging to this EXTINF: first following line that is not a tag/comment.
+      var uriIndex = index + 1
+      while uriIndex < raw.count, raw[uriIndex].hasPrefix("#"), !raw[uriIndex].hasPrefix(EXTINF.tag) {
+        uriIndex += 1
+      }
+      guard uriIndex < raw.count, !raw[uriIndex].hasPrefix("#") else {
+        // No URI for this EXTINF; keep lines as-is and let tag parsing report it.
+        result.append(line)
+        index += 1
+        continue
+      }
+      result.append(line)
+      result.append(raw[uriIndex])
+      result.append(contentsOf: raw[(index + 1)..<uriIndex])
+      index = uriIndex + 1
+    }
+    return result
+  }
+
   /**
    * Handles tag parsing for different playlist types
    * 
