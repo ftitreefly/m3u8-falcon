@@ -83,6 +83,8 @@ public struct M3U8Falcon {
     ///     Note: This controls operation-specific output only. For Logger verbosity, use `DIConfiguration.logLevel` in `initialize()`.
     ///   - quality: Which variant to download when `url` is a master playlist (default: `.highest`).
     ///     Ignored for media playlists.
+    ///   - onEvent: Receives progress, warnings and the final result (see `DownloadEvent`).
+    ///     The library does not print anything itself; pass a handler to present progress.
     /// - Precondition: `initialize()` must be called before calling this method.
     /// - Precondition: When `method == .web`, network connectivity is required.
     /// - Precondition: When `method == .local`, `url` must point to a readable local `.m3u8` file.
@@ -118,6 +120,13 @@ public struct M3U8Falcon {
     ///     )
     /// )
     /// 
+    /// // Show progress (the library itself never prints)
+    /// try await M3U8Falcon.download(.web, url: url) { event in
+    ///     if case .progress(let progress) = event {
+    ///         print("\(Int(progress.progress * 100))%")
+    ///     }
+    /// }
+    /// 
     /// // Or specify a custom directory
     /// try await M3U8Falcon.download(
     ///     .web,
@@ -133,7 +142,8 @@ public struct M3U8Falcon {
         name: String? = nil,
         strategy: DecryptionStrategy? = nil,
         verbose: Bool = false,
-        quality: DownloadQuality = .highest
+        quality: DownloadQuality = .highest,
+        onEvent: DownloadEventHandler? = nil
     ) async throws {
         guard await GlobalDependencies.shared.isConfigured() else {
             throw ConfigurationError.notInitialized()
@@ -155,7 +165,8 @@ public struct M3U8Falcon {
             method: method,
             verbose: verbose,
             decryptionStrategy: decryptionStrategy,
-            quality: quality
+            quality: quality,
+            eventHandler: onEvent
         )
 
         let taskManager = try await GlobalDependencies.shared.resolve(TaskManagerProtocol.self)

@@ -1,0 +1,111 @@
+//
+//  ConsoleEventPrinterTests.swift
+//  M3U8FalconCLITests
+//
+//  The CLI presents library DownloadEvents; verifies terminal vs. redirected
+//  output, stream routing and message formats.
+//
+
+import Foundation
+@testable import M3U8FalconCLI
+import M3U8Falcon
+import Testing
+
+private final class Capture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _out = ""
+    private var _err = ""
+    var out: String { lock.lock(); defer { lock.unlock() }; return _out }
+    var err: String { lock.lock(); defer { lock.unlock() }; return _err }
+    func writeOut(_ s: String) { lock.lock(); _out += s; lock.unlock() }
+    func writeErr(_ s: String) { lock.lock(); _err += s; lock.unlock() }
+
+    func printer(verbose: Bool = false, isTTY: Bool) -> ConsoleEventPrinter {
+        ConsoleEventPrinter(verbose: verbose, isTTY: isTTY,
+                            out: { [self] in writeOut($0) }, err: { [self] in writeErr($0) })
+    }
+}
+
+private func progress(_ done: Int, of total: Int) -> DownloadEvent {
+    .progress(DownloadProgress(
+        totalSegments: total, completedSegments: done, totalBytes: Int64(total * 1024),
+        downloadedBytes: Int64(done * 1024), state: .downloading, downloadSpeed: 2048))
+}
+
+private func summary(renamed: Bool = false) -> DownloadSummary {
+    DownloadSummary(outputURL: URL(fileURLWithPath: "/tmp/out/video.mp4"), renamedBecauseExisting: renamed,
+                    totalBytes: 3 * 1024 * 1024, segmentCount: 3, downloadDuration: 3, combineDuration: 1)
+}
+
+@Suite("Console event printer")
+struct ConsoleEventPrinterTests {
+
+    @Test("Terminal: progress redraws one cleared line and ends with a newline")
+    func terminalProgress() {
+        let capture = Capture()
+        let printer = capture.printer(isTTY: true)
+        for done in 1...3 { printer.handle(progress(done, of: 3)) }
+
+        let out = capture.out
+        #expect(out.components(separatedBy: "\r\u{1B}[2K").count == 4, "each update clears the line first")
+        #expect(out.hasSuffix("3/3 segments (100.0%) | Speed: 2 KB/s\n"))
+        #expect(!out.dropLast().contains("\n"), "intermediate updates stay on one line")
+    }
+
+    @Test("Redirected output: no carriage returns, one line per 10 %")
+    func redirectedProgress() {
+        let capture = Capture()
+        let printer = capture.printer(isTTY: false)
+        for done in 1...200 { printer.handle(progress(done, of: 200)) }
+
+        let lines = capture.out.split(separator: "\n")
+        #expect(!capture.out.contains("\r"))
+        #expect(lines.count == 11, "0 %...100 % in 10 % steps, got \(lines.count)")
+        #expect(lines.last?.hasPrefix("⬇  200/200 segments (100.0%)") == true)
+    }
+
+    @Test("Warnings go to stderr and close an open progress line")
+    func warningRouting() {
+        let capture = Capture()
+        let printer = capture.printer(isTTY: true)
+        printer.handle(progress(1, of: 4))
+        printer.handle(.warning("no audio"))
+
+        #expect(capture.err == "⚠  no audio\n")
+        #expect(capture.out.hasSuffix("\n"), "progress line is terminated before the warning")
+    }
+
+    @Test("Completion message and timing line")
+    func completion() {
+        let capture = Capture()
+        let printer = capture.printer(isTTY: false)
+        printer.handle(.completed(summary()))
+        #expect(capture.out == """
+        ✓ File saved as /tmp/out/video.mp4 | Size: 3 MB
+        ⏱  Download: 3.00s (75%)  |  Combine: 1.00s (25%)  |  Total: 4.00s
+
+        """)
+
+        let renamed = Capture()
+        renamed.printer(isTTY: false).handle(.completed(summary(renamed: true)))
+        #expect(renamed.out.hasPrefix("✓ File already exists, saved as /tmp/out/video.mp4"))
+    }
+
+    @Test("Variant selection and combining are shown only in verbose mode")
+    func verboseOnly() {
+        let selection = DownloadEvent.variantSelected(VariantSelection(
+            summary: "1280x720 @ 3.00 Mbps", bandwidth: 3_000_000, resolution: "1280x720",
+            quality: .highest, availableVariants: 3))
+
+        let quiet = Capture()
+        quiet.printer(verbose: false, isTTY: false).handle(selection)
+        quiet.printer(verbose: false, isTTY: false).handle(.combining)
+        #expect(quiet.out.isEmpty)
+
+        let loud = Capture()
+        let printer = loud.printer(verbose: true, isTTY: false)
+        printer.handle(selection)
+        printer.handle(.combining)
+        #expect(loud.out == "▸ Selected variant 1280x720 @ 3.00 Mbps (highest of 3)\n⚙  Combining segments...\n")
+    }
+}

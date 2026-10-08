@@ -197,7 +197,8 @@ struct DownloadCommand: AsyncParsableCommand {
                 name: name,
                 strategy: strategy,
                 verbose: verbose,
-                quality: quality
+                quality: quality,
+                onEvent: ConsoleEventPrinter(verbose: verbose).handler
             )
             if verbose { 
                 OutputFormatter.printSuccess("Download completed!")
@@ -247,36 +248,37 @@ extension DownloadQuality: ExpressibleByArgument {
 
 struct OutputFormatter {
     static func printSuccess(_ message: String) {
-        print("✓ \(message)")
+        Console.out("✓ \(message)\n")
     }
     
+    /// Errors go to standard error so they are visible even when stdout is redirected
     static func printError(_ message: String) {
-        print("✗ \(message)")
+        Console.err("✗ \(message)\n")
     }
     
     static func printInfo(_ message: String) {
-        print("· \(message)")
+        Console.out("· \(message)\n")
     }
     
     static func printWarning(_ message: String) {
-        print("⚠  \(message)")
+        Console.err("⚠  \(message)\n")
     }
     
     /// Prints formatted performance metrics
     static func printPerformanceMetrics(_ metrics: PerformanceMetrics) {
-        print("")
-        print("◈ Performance Metrics:")
-        print("  • Completed Tasks: \(metrics.completedTasks)")
-        print("  • Active Tasks: \(metrics.activeTasks)")
+        Console.out("\n")
+        Console.out("◈ Performance Metrics:\n")
+        Console.out("  • Completed Tasks: \(metrics.completedTasks)\n")
+        Console.out("  • Active Tasks: \(metrics.activeTasks)\n")
         
         if metrics.completedTasks > 0 {
-            print("  • Average Download Time: \(String(format: "%.2f", metrics.averageDownloadTime))s")
-            print("  • Average Processing Time: \(String(format: "%.2f", metrics.averageProcessingTime))s")
-            print("  • Cumulative Task Time: \(String(format: "%.2f", metrics.cumulativeTaskTime))s")
+            Console.out("  • Average Download Time: \(String(format: "%.2f", metrics.averageDownloadTime))s\n")
+            Console.out("  • Average Processing Time: \(String(format: "%.2f", metrics.averageProcessingTime))s\n")
+            Console.out("  • Cumulative Task Time: \(String(format: "%.2f", metrics.cumulativeTaskTime))s\n")
         } else {
-            print("  • No completed tasks yet")
+            Console.out("  • No completed tasks yet\n")
         }
-        print("")
+        Console.out("\n")
     }
 }
 

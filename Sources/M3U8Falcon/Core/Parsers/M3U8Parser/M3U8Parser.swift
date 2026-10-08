@@ -390,19 +390,18 @@ public class M3U8Parser {
           
           break
         } catch {
-          // Log error but continue parsing
-          #if DEBUG
-            print("Warning: Failed to parse tag [\(tagType.tag)] in [\(line)] | error: \(error)")
-          #endif
+          // The tag is skipped; that can change the result, so surface it as a warning
+          Logger.warning(
+            "Skipping malformed tag \(tagType.tag) in [\(line)]: \(error.localizedDescription)",
+            category: .parsing)
         }
       }
     }
     
     // If no tag was found, log a warning but don't cause infinite loop
     if !tagFound {
-      #if DEBUG
-        print("Warning: Unknown tag found: \(line)")
-      #endif
+      // Unsupported tags are common (e.g. #EXT-X-PROGRAM-DATE-TIME) and harmless
+      Logger.verbose("Ignoring unsupported tag: \(line)", category: .parsing)
     }
   }
   

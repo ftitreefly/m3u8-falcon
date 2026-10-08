@@ -379,17 +379,31 @@ do {
 }
 ```
 
-### 4. Use Verbose Mode for Debugging
+### 4. Show Progress and Debug Output
+
+The library never prints. Progress, warnings and the result arrive as `DownloadEvent`s;
+diagnostic logs go to standard error and are controlled by `DIConfiguration.logLevel`.
 
 ```swift
-// Enable verbose output when troubleshooting
+// Detailed logs (to stderr) when troubleshooting
+await M3U8Falcon.initialize(with: DIConfiguration(logLevel: .verbose))
+
 try await M3U8Falcon.download(
     .web,
     url: videoURL,
     savedDirectory: outputDir,
-    name: "video",
-    verbose: true  // Shows detailed progress
-)
+    name: "video"
+) { event in
+    switch event {
+    case .progress(let p):     print("\(Int(p.progress * 100))%")
+    case .warning(let text):   print("Warning: \(text)")
+    case .completed(let done): print("Saved to \(done.outputURL.path)")
+    default: break
+    }
+}
+
+// Route logs into your own logging system instead of stderr
+Logger.setOutputHandler { line in myLogger.debug(line) }
 ```
 
 ### 5. Validate URLs Before Downloading

@@ -337,6 +337,10 @@ public struct TaskRequest: Sendable {
     /// Variant to pick when `url` is a master playlist (ignored for media playlists)
     public let quality: DownloadQuality
     
+    /// Receives progress, warnings and the final result. The library itself never
+    /// prints; when `nil`, events are only logged.
+    public let eventHandler: DownloadEventHandler?
+    
     /// Initializes a new task request
     /// 
     /// - Parameters:
@@ -348,6 +352,7 @@ public struct TaskRequest: Sendable {
     ///   - verbose: Whether to output detailed information during the download process
     ///   - decryptionStrategy: Decryption strategy for encrypted segments
     ///   - quality: Variant to pick when `url` is a master playlist (default: `.highest`)
+    ///   - eventHandler: Receives `DownloadEvent`s (progress, warnings, result); see `DownloadEvent`
     public init(
         url: URL,
         baseUrl: URL? = nil,
@@ -356,7 +361,8 @@ public struct TaskRequest: Sendable {
         method: Method,
         verbose: Bool = false,
         decryptionStrategy: DecryptionStrategy = .normal,
-        quality: DownloadQuality = .highest
+        quality: DownloadQuality = .highest,
+        eventHandler: DownloadEventHandler? = nil
     ) {
         self.url = url
         self.baseUrl = baseUrl
@@ -366,6 +372,7 @@ public struct TaskRequest: Sendable {
         self.verbose = verbose
         self.decryptionStrategy = decryptionStrategy
         self.quality = quality
+        self.eventHandler = eventHandler
     }
 }
 

@@ -138,9 +138,13 @@ try await M3U8Falcon.download(
     .web,
     url: videoURL,
     savedDirectory: outputDir,
-    name: "my-video",
-    verbose: true  // Enable verbose output for progress
-)
+    name: "my-video"
+) { event in
+    // The library never prints; show progress yourself
+    if case .progress(let progress) = event {
+        print("\(progress.completedSegments)/\(progress.totalSegments) segments")
+    }
+}
 ```
 
 ### 3. Download Encrypted Video

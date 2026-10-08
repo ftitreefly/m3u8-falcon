@@ -245,14 +245,26 @@ let customConfig = DIConfiguration(
 await M3U8Falcon.initialize(with: customConfig)
 ```
 
-### 日志系统
+### 进度与日志
+
+库本身不会打印任何内容。下载进度、警告和最终结果以 `DownloadEvent` 事件回调；
+日志同步写到 **stderr**（也可以交给你自己的处理函数）。
 
 ```swift
-// 生产环境配置 - 最小输出
+try await M3U8Falcon.download(.web, url: videoURL) { event in
+    if case .progress(let progress) = event {
+        print("\(progress.completedSegments)/\(progress.totalSegments)")
+    }
+}
+
+// 生产环境配置 - 只输出错误和警告
 Logger.configure(.production())
 
 // 开发环境配置 - 详细输出
 Logger.configure(.development())
+
+// 把日志接入你自己的日志系统，而不是写到 stderr
+Logger.setOutputHandler { line in myLogger.info(line) }
 ```
 
 ### 自定义密钥M3U8支持

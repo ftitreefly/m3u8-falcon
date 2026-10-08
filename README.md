@@ -221,14 +221,26 @@ let customConfig = DIConfiguration(
 await M3U8Falcon.initialize(with: customConfig)
 ```
 
-### Logging System
+### Progress & Logging
+
+The library never prints. Download progress, warnings and the result are delivered as
+`DownloadEvent`s; logs are written synchronously to **stderr** (or to your own handler).
 
 ```swift
-// Production configuration - minimal output
+try await M3U8Falcon.download(.web, url: videoURL) { event in
+    if case .progress(let progress) = event {
+        print("\(progress.completedSegments)/\(progress.totalSegments)")
+    }
+}
+
+// Production configuration - errors and warnings only
 Logger.configure(.production())
 
 // Development configuration - detailed output
 Logger.configure(.development())
+
+// Send log lines to your own logging system instead of stderr
+Logger.setOutputHandler { line in myLogger.info(line) }
 ```
 
 ### Encrypted M3U8 Support

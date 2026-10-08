@@ -186,22 +186,35 @@ public struct LoggerConfiguration: Sendable {
 public struct Logger: LoggerProtocol {
     public init() {}
     
-    /// Thread-safe queue for emitting logs
-    private static let logQueue = DispatchQueue(label: "com.m3u8falcon.logger", qos: .utility)
+    /// Receives each formatted log line instead of standard error.
+    public typealias OutputHandler = @Sendable (String) -> Void
 
-    /// Internal state container for configuration (serialized access)
+    /// Internal state: configuration and output destination (lock-protected)
     private final class LoggerState: @unchecked Sendable {
+        private let lock = NSLock()
         private var configuration: LoggerConfiguration = .development()
-        private let queue = DispatchQueue(label: "com.m3u8falcon.logger.config", qos: .utility)
-        func getConfig() -> LoggerConfiguration { queue.sync { configuration } }
-        func setConfig(_ cfg: LoggerConfiguration) { queue.sync { configuration = cfg } }
+        private var outputHandler: OutputHandler?
+        
+        func getConfig() -> LoggerConfiguration { withLock { configuration } }
+        func setConfig(_ cfg: LoggerConfiguration) { withLock { configuration = cfg } }
+        func getOutputHandler() -> OutputHandler? { withLock { outputHandler } }
+        func setOutputHandler(_ handler: OutputHandler?) { withLock { outputHandler = handler } }
+        
+        /// Serializes writes so lines from concurrent tasks never interleave.
+        let writeLock = NSLock()
+        
+        private func withLock<T>(_ body: () -> T) -> T {
+            lock.lock()
+            defer { lock.unlock() }
+            return body()
+        }
     }
     private static let state = LoggerState()
     
-    /// TTY detection for color/emoji output
-    private static let stdoutIsTTY: Bool = (isatty(STDOUT_FILENO) != 0)
+    /// TTY detection for color/emoji output (logs go to standard error)
+    private static let stderrIsTTY: Bool = (isatty(STDERR_FILENO) != 0)
     
-    /// Cached DateFormatter (used only on logQueue)
+    /// Cached DateFormatter (only used while holding `state.writeLock`)
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
@@ -216,6 +229,17 @@ public struct Logger: LoggerProtocol {
     /// - Parameter config: The configuration to use for logging
     public static func configure(_ config: LoggerConfiguration) {
         state.setConfig(config)
+    }
+    
+    /// Redirects log output.
+    /// 
+    /// By default, log lines are written synchronously to **standard error**, so they
+    /// never mix with a program's regular output on standard output and are never lost
+    /// when the process exits. Pass a handler to route lines elsewhere (e.g. into your
+    /// app's logging system or a test buffer); pass `nil` to restore standard error.
+    /// The handler is called synchronously and must be thread-safe.
+    public static func setOutputHandler(_ handler: OutputHandler?) {
+        state.setOutputHandler(handler)
     }
 
     nonisolated public func error(_ message: String, category: LogCategory, file: String, function: String, line: Int) {
@@ -354,7 +378,8 @@ public struct Logger: LoggerProtocol {
         function: String = #function,
         line: Int = #line
     ) {
-        log(.info, message: "⚠  \(message)", category: category, file: file, function: function, line: line)
+        // Warnings are shown together with errors: `.error` means "errors and warnings"
+        log(.error, label: "WARN", message: message, category: category, file: file, function: function, line: line)
     }
     
     /// Log a progress message (info level with progress formatting)
@@ -385,6 +410,7 @@ public struct Logger: LoggerProtocol {
     ///   - line: The source line number
     private static func log(
         _ level: LogLevel,
+        label: String? = nil,
         message: String,
         category: LogCategory = .general,
         file: String,
@@ -399,17 +425,33 @@ public struct Logger: LoggerProtocol {
         //          if minimumLevel = .info (2), log .error (1), .info (2), and .none (0)
         guard level <= cfg.minimumLevel else { return }
         
-        logQueue.async {
-            let formattedMessage = formatMessage(
+        emit {
+            formatMessage(
                 level: level,
+                label: label,
                 message: message,
                 category: category,
                 fileAndLine: "\(file):\(line)",
                 function: function,
                 cfg: cfg
             )
-            print(formattedMessage)
         }
+    }
+    
+    /// Formats and writes one line synchronously.
+    /// 
+    /// Synchronous on purpose: asynchronous logging lost the last lines when the
+    /// process exited and interleaved unpredictably with other output.
+    private static func emit(_ format: () -> String) {
+        let handler = state.getOutputHandler()
+        state.writeLock.lock()
+        let line = format() // under the lock: the shared DateFormatter is not thread-safe
+        if handler == nil {
+            FileHandle.standardError.write(Data((line + "\n").utf8))
+        }
+        state.writeLock.unlock()
+        // Call user handlers outside the lock so they may log themselves
+        handler?(line)
     }
     
     /// Format a log message according to the current configuration
@@ -423,6 +465,7 @@ public struct Logger: LoggerProtocol {
     /// - Returns: The formatted log message
     private static func formatMessage(
         level: LogLevel,
+        label: String? = nil,
         message: String,
         category: LogCategory,
         fileAndLine: String,
@@ -431,18 +474,18 @@ public struct Logger: LoggerProtocol {
     ) -> String {
         var components: [String] = []
         
-        // Add timestamp if enabled (formatter used only on logQueue)
+        // Add timestamp if enabled (formatter used only under state.writeLock)
         if cfg.includeTimestamps {
             components.append(dateFormatter.string(from: Date()))
         }
         
         // Add level indicator
-        let levelIndicator = levelIndicator(for: level, cfg: cfg)
+        let levelIndicator = levelIndicator(for: level, label: label, cfg: cfg)
         components.append(levelIndicator)
         
         // Add category if enabled
         if cfg.includeCategories {
-            let categoryText = (cfg.includeEmoji && stdoutIsTTY) ? 
+            let categoryText = (cfg.includeEmoji && stderrIsTTY) ? 
                 "\(category.emoji)\(category.rawValue)" : 
                 category.rawValue
             components.append("[\(categoryText)]")
@@ -463,9 +506,10 @@ public struct Logger: LoggerProtocol {
     /// 
     /// - Parameter level: The log level
     /// - Returns: The level indicator string
-    private static func levelIndicator(for level: LogLevel, cfg: LoggerConfiguration) -> String {
+    private static func levelIndicator(for level: LogLevel, label: String?, cfg: LoggerConfiguration) -> String {
         let baseIndicator: String
         switch level {
+        case _ where label != nil: baseIndicator = label ?? ""
         case .none: baseIndicator = "NONE"
         case .error: baseIndicator = "ERROR"
         case .info: baseIndicator = "INFO"
@@ -474,8 +518,8 @@ public struct Logger: LoggerProtocol {
         case .trace: baseIndicator = "TRACE"
         }
         
-        if cfg.enableColors && stdoutIsTTY {
-            return colorize(baseIndicator, for: level)
+        if cfg.enableColors && stderrIsTTY {
+            return colorize(baseIndicator, for: level, isWarning: label == "WARN")
         } else {
             return "[\(baseIndicator)]"
         }
@@ -487,9 +531,10 @@ public struct Logger: LoggerProtocol {
     ///   - string: The string to colorize
     ///   - level: The log level
     /// - Returns: The colorized string
-    private static func colorize(_ string: String, for level: LogLevel) -> String {
+    private static func colorize(_ string: String, for level: LogLevel, isWarning: Bool = false) -> String {
         let colorCode: String
         switch level {
+        case _ where isWarning: colorCode = "33" // Yellow
         case .none: colorCode = "0"
         case .error: colorCode = "31" // Red
         case .info: colorCode = "32"  // Green
@@ -526,15 +571,16 @@ public extension Logger {
         guard level <= config.minimumLevel else { return }
         
         // Emit with a temporary configuration without mutating global state
-        let formatted = Logger.formatMessage(
-            level: level,
-            message: message,
-            category: category,
-            fileAndLine: "",
-            function: "",
-            cfg: config
-        )
-        Logger.logQueue.async { print(formatted) }
+        Logger.emit {
+            Logger.formatMessage(
+                level: level,
+                message: message,
+                category: category,
+                fileAndLine: "",
+                function: "",
+                cfg: config
+            )
+        }
     }
 } 
 

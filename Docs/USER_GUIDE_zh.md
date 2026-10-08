@@ -379,17 +379,31 @@ do {
 }
 ```
 
-### 4. 调试时使用详细模式
+### 4. 显示进度与调试输出
+
+库本身不会打印任何内容。进度、警告和最终结果以 `DownloadEvent` 事件的形式回调给调用方；
+诊断日志输出到标准错误（stderr），级别由 `DIConfiguration.logLevel` 控制。
 
 ```swift
-// 故障排除时启用详细输出
+// 排查问题时输出详细日志（写到 stderr）
+await M3U8Falcon.initialize(with: DIConfiguration(logLevel: .verbose))
+
 try await M3U8Falcon.download(
     .web,
     url: videoURL,
     savedDirectory: outputDir,
-    name: "video",
-    verbose: true  // 显示详细进度
-)
+    name: "video"
+) { event in
+    switch event {
+    case .progress(let p):     print("\(Int(p.progress * 100))%")
+    case .warning(let text):   print("警告：\(text)")
+    case .completed(let done): print("已保存到 \(done.outputURL.path)")
+    default: break
+    }
+}
+
+// 把日志接入你自己的日志系统，而不是写到 stderr
+Logger.setOutputHandler { line in myLogger.debug(line) }
 ```
 
 ### 5. 下载前验证 URL

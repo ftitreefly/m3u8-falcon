@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`DownloadEvent` Reporting**: Progress (`DownloadProgress` with extrapolated total size and ETA), variant selection, "combining", warnings and the final `DownloadSummary` are delivered to `M3U8Falcon.download(..., onEvent:)` / `TaskRequest(eventHandler:)`.
+- **`Logger.setOutputHandler(_:)`**: Route log lines into your own logging system (or a test buffer) instead of stderr.
+- `EventsAndLoggingTests` and CLI `ConsoleEventPrinterTests` suites.
 - **`DIConfiguration.processTimeout`**: Maximum run time of one FFmpeg invocation (default 3600 s, `nil` = unlimited); `DefaultCommandExecutor(timeout:)`.
 - `ProcessLifecycleTests`, `NetworkPolicyTests` and `RegistryAndEncodingTests` suites.
 - **Master Playlist Support**: Master playlists are detected automatically; the highest-bandwidth variant is downloaded by default (`--quality lowest` / `DownloadQuality.lowest` picks the lowest). Variant URLs resolve relative to the master playlist, for both web and local sources. A warning is printed when the chosen variant uses a separate audio rendition (not downloaded yet).
@@ -15,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Playlist Type Detection**: `M3U8Falcon.parse()` now returns `.master` for master playlists (previously they were parsed as empty media playlists).
 - `FFmpegInvocationTests` and `MasterPlaylistTests` suites; `scripts/test.sh` for running tests with Command Line Tools only.
 - `RegressionTests` suite (16 tests) covering the fixes above.
+
+### Changed
+- **The Library No Longer Prints**: Progress bars, "✓ File saved", timing summaries and variant/audio notices were printed to stdout from library code. They are now `DownloadEvent`s; the CLI renders them (`ConsoleEventPrinter`). Library users that relied on this output must pass an `onEvent` handler.
+- **Logs Go to stderr, Synchronously**: Log lines were printed asynchronously to stdout (last lines lost on exit, mixed with program output). They are now written synchronously to stderr; concurrent lines never interleave.
+- **Warnings Visible by Default**: `Logger.warning` was emitted at `.info` and hidden at the default `.error` level; warnings now show at `.error` ("errors and warnings") with a `WARN` label.
+- **Parser Diagnostics**: Debug-build `print`s in the parser were replaced by logging: skipped malformed tags are warnings, unsupported tags are `verbose`.
+- **CLI Output**: Errors and warnings go to stderr. On a terminal the progress line is cleared before each redraw (no leftover characters such as `1 KB/sytes/s`); when stdout is redirected, a progress line is printed every 10 % instead of carriage-return updates.
 
 ### Fixed
 - **FFmpeg Can Be Stopped**: External commands now honor a timeout and Swift task cancellation. The process receives SIGTERM, then SIGKILL after a 2 s grace period; callers get `ProcessingError.timeout` / `CancellationError` instead of a raw signal exit status. `CancellationError` is no longer wrapped into `ProcessingError` by the command executor or the task manager, and cancelled tasks are marked `.cancelled`.

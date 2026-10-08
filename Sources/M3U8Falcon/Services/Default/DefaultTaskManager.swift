@@ -43,6 +43,9 @@ public struct TaskInfo: Sendable {
     /// Variant to pick when the URL is a master playlist
     let quality: DownloadQuality
     
+    /// Receives events for this task (progress, warnings, result)
+    let eventHandler: DownloadEventHandler?
+    
     /// Current status of the task
     var status: TaskStatus
     
@@ -253,6 +256,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             method: request.method,
             decryptionStrategy: request.decryptionStrategy,
             quality: request.quality,
+            eventHandler: request.eventHandler,
             status: TaskStatus.pending,
             startTime: Date(),
             metrics: TaskMetrics()
@@ -348,15 +352,9 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             ? trimmedCustom + ".mp4" : trimmedCustom
     }
     
-    /// Helper to format download progress display
-    private func displayProgress(completed: Int, total: Int, speed: Double, startTime: Date) {
-        let percentage = Double(completed) / Double(total) * 100
-        let speedFormatted = formatBytes(Int64(speed))
-        print(
-            "\r⬇  \(completed)/\(total) segments (\(String(format: "%.1f", percentage))%) | Speed: \(speedFormatted)/s",
-            terminator: "")
-        fflush(nil)
-        if completed == total { print("") }
+    /// Delivers an event to the task's handler (if any)
+    private func emit(_ event: DownloadEvent, to handler: DownloadEventHandler?) {
+        handler?(event)
     }
     
     // MARK: - Private Methods
@@ -398,7 +396,8 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         // Step 1b: Master playlist → pick a variant and continue with its media playlist
         if M3U8Parser.detectPlaylistType(content) == .master {
             (content, effectiveBaseUrl) = try await resolveMasterPlaylist(
-                content, baseURL: effectiveBaseUrl, quality: taskInfo.quality, verbose: verbose)
+                content, baseURL: effectiveBaseUrl, quality: taskInfo.quality,
+                eventHandler: taskInfo.eventHandler)
         }
         
         // Step 2: Parse playlist
@@ -426,13 +425,22 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         taskInfo.metrics.processingDuration = Date().timeIntervalSince(processingStartTime)
         
         // Step 4: Copy file to destination
-        try processCopyFile(taskInfo, from: workDir)
-        logger.debug(
-            "File saved to \(taskInfo.savedDirectory) | Size: \(formatBytes(taskInfo.metrics.totalBytes)) data",
+        let (outputURL, renamed) = try processCopyFile(taskInfo, from: workDir)
+        logger.info(
+            "File saved as \(outputURL.path) | Size: \(formatBytes(taskInfo.metrics.totalBytes))",
             category: .fileSystem)
         
-        // Step 5: Print timing summary
-        printTimingSummary(taskInfo.metrics)
+        // Step 5: Report the result
+        let metrics = taskInfo.metrics
+        let segmentDownload = max(0, metrics.processingDuration - metrics.combineDuration)
+        emit(.completed(DownloadSummary(
+            outputURL: outputURL,
+            renamedBecauseExisting: renamed,
+            totalBytes: metrics.totalBytes,
+            segmentCount: metrics.segmentCount,
+            downloadDuration: metrics.downloadDuration + segmentDownload,
+            combineDuration: metrics.combineDuration
+        )), to: taskInfo.eventHandler)
     }
     
     /// Download (or read) the playlist content of the task
@@ -461,12 +469,12 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     ///   - content: Master playlist text
     ///   - baseURL: Base URL of the master playlist
     ///   - quality: Which variant to pick
-    ///   - verbose: Whether to print the selected variant
+    ///   - eventHandler: Receives the variant selection and warnings
     /// - Returns: The variant's media playlist text and the base URL for its segments
     /// - Throws: `ProcessingError.noUsableVariant` if no variant can be resolved,
     ///   `ProcessingError.masterPlaylistsNotSupported` if the variant is itself a master playlist
     private func resolveMasterPlaylist(
-        _ content: String, baseURL: URL, quality: DownloadQuality, verbose: Bool
+        _ content: String, baseURL: URL, quality: DownloadQuality, eventHandler: DownloadEventHandler?
     ) async throws -> (String, URL) {
         guard case .master(let master) = try parser.parseContent(content, baseURL: baseURL, type: .master),
               let variant = master.preferredVariant(for: quality),
@@ -477,12 +485,18 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         logger.info(
             "Master playlist with \(master.tags.streamTags.count) variant(s); selected \(variant.summary)",
             category: .parsing)
-        if verbose {
-            print("▸ Selected variant \(variant.summary) (\(quality.rawValue) of \(master.tags.streamTags.count))")
-        }
+        emit(.variantSelected(VariantSelection(
+            summary: variant.summary,
+            bandwidth: variant.bandwidth,
+            resolution: variant.resolution.isEmpty ? nil : variant.resolution,
+            quality: quality,
+            availableVariants: master.tags.streamTags.count
+        )), to: eventHandler)
         if !master.separateAudioRenditions(for: variant).isEmpty {
-            print("⚠  The selected variant uses a separate audio rendition (AUDIO=\"\(variant.audio ?? "")\"); "
-                + "separate audio tracks are not downloaded yet, so the output may have no sound.")
+            let message = "The selected variant uses a separate audio rendition (AUDIO=\"\(variant.audio ?? "")\"); "
+                + "separate audio tracks are not downloaded yet, so the output may have no sound."
+            logger.warning(message, category: .parsing)
+            emit(.warning(message), to: eventHandler)
         }
         
         let variantContent: String
@@ -715,7 +729,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         
         // Download segments with progress tracking
         taskInfo.metrics.totalBytes = try await downloadSegmentsWithProgress(
-            segments, to: workDir, verbose: verbose)
+            segments, to: workDir, eventHandler: taskInfo.eventHandler)
         logger.debug(
             "Total processed: \(formatBytes(taskInfo.metrics.totalBytes)) data", category: .download
         )
@@ -724,6 +738,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         let outputPath = workDir.appendingPathComponent(
             getOutputFileName(from: taskInfo.url, customName: nil))
         let combineStartTime = Date()
+        emit(.combining, to: taskInfo.eventHandler)
         // check if m3u8 file is encrypted
         if !playlist.tags.keySegments.isEmpty {
             logger.debug("Decrypting video segments, and combining...", category: .processing)
@@ -754,9 +769,9 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     /// - Parameters:
     ///   - taskInfo: The task information
     ///   - workDir: The task's working directory containing the combined file
-    private func processCopyFile(_ taskInfo: TaskInfo, from workDir: URL) throws {
+    /// - Returns: The final output URL and whether a suffix had to be added
+    private func processCopyFile(_ taskInfo: TaskInfo, from workDir: URL) throws -> (URL, Bool) {
         let outputFileName = getOutputFileName(from: taskInfo.url, customName: taskInfo.fileName)
-        let sizeInfo = formatBytes(taskInfo.metrics.totalBytes)
         let source = workDir.appendingPathComponent(getOutputFileName(from: taskInfo.url, customName: nil))
         
         let ext = (outputFileName as NSString).pathExtension
@@ -770,11 +785,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         }
         
         try fileSystem.copyItem(at: source, to: outputPath)
-        if suffix > 0 {
-            print("✓ File already exists, saved as \(outputPath.path) | Size: \(sizeInfo) data")
-        } else {
-            print("✓ File saved as \(outputPath.path) | Size: \(sizeInfo) data")
-        }
+        return (outputPath, suffix > 0)
     }
     
     private func generateTaskId(for url: URL) -> String {
@@ -787,26 +798,6 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         return formatter.string(fromByteCount: bytes)
     }
     
-    private func formatDuration(_ seconds: TimeInterval) -> String {
-        String(format: "%.2fs", seconds)
-    }
-    
-    private func printTimingSummary(_ metrics: TaskMetrics) {
-        let segmentDownload = metrics.processingDuration - metrics.combineDuration
-        let total = metrics.downloadDuration + metrics.processingDuration
-        guard total > 0 else { return }
-
-        let downloadTotal = metrics.downloadDuration + segmentDownload
-        let downloadPct  = Int((downloadTotal / total * 100).rounded())
-        let combinePct   = Int((metrics.combineDuration / total * 100).rounded())
-
-        print(
-            "⏱  Download: \(formatDuration(downloadTotal)) (\(downloadPct)%)" +
-            "  |  Combine: \(formatDuration(metrics.combineDuration)) (\(combinePct)%)" +
-            "  |  Total: \(formatDuration(total))"
-        )
-    }
-    
     /// Download segments with progress tracking and live throughput metrics.
     /// 
     /// Downloads with bounded concurrency and saves each segment under its
@@ -815,10 +806,10 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     /// - Parameters:
     ///   - segments: Resolved segments, in playlist order
     ///   - directory: Destination directory
-    ///   - verbose: Whether to print verbose progress lines
+    ///   - eventHandler: Receives a `.progress` event after each segment
     /// - Returns: Total number of bytes downloaded
     private func downloadSegmentsWithProgress(
-        _ segments: [ResolvedSegment], to directory: URL, verbose: Bool = false
+        _ segments: [ResolvedSegment], to directory: URL, eventHandler: DownloadEventHandler?
     ) async throws -> Int64 {
         let (totalSegments, downloadStartTime) = (segments.count, Date())
         var (completedSegments, totalDownloadedBytes) = (0, Int64(0))
@@ -851,13 +842,20 @@ public actor DefaultTaskManager: TaskManagerProtocol {
                 totalDownloadedBytes += downloadedBytes
                 let elapsedTime = Date().timeIntervalSince(downloadStartTime)
                 let downloadSpeed = elapsedTime > 0 ? Double(totalDownloadedBytes) / elapsedTime : 0
-                
-                displayProgress(
-                    completed: completedSegments,
-                    total: totalSegments,
-                    speed: downloadSpeed,
-                    startTime: downloadStartTime
-                )
+                if eventHandler != nil {
+                    // Sizes are unknown up front: extrapolate from completed segments
+                    let averageSegmentBytes = Double(totalDownloadedBytes) / Double(completedSegments)
+                    let secondsPerSegment = elapsedTime / Double(completedSegments)
+                    emit(.progress(DownloadProgress(
+                        totalSegments: totalSegments,
+                        completedSegments: completedSegments,
+                        totalBytes: Int64(averageSegmentBytes * Double(totalSegments)),
+                        downloadedBytes: totalDownloadedBytes,
+                        state: completedSegments == totalSegments ? .processing : .downloading,
+                        estimatedTimeRemaining: secondsPerSegment * Double(totalSegments - completedSegments),
+                        downloadSpeed: downloadSpeed
+                    )), to: eventHandler)
+                }
                 
                 if nextIndex < totalSegments {
                     addNext()

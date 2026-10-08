@@ -138,9 +138,13 @@ try await M3U8Falcon.download(
     .web,
     url: videoURL,
     savedDirectory: outputDir,
-    name: "my-video",
-    verbose: true  // 启用详细输出以显示进度
-)
+    name: "my-video"
+) { event in
+    // 库本身不会打印任何内容，进度由调用方自行展示
+    if case .progress(let progress) = event {
+        print("\(progress.completedSegments)/\(progress.totalSegments) 个分片")
+    }
+}
 ```
 
 ### 3. 下载加密视频
