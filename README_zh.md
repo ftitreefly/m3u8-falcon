@@ -202,6 +202,9 @@ m3u8-falcon https://example.com/video.m3u8 --name my-video
 # 下载到自定义目录
 m3u8-falcon https://example.com/video.m3u8 --output /path/to/videos
 
+# 需要 Referer/Cookie 的站点（作用于列表、分片和密钥请求）
+m3u8-falcon https://example.com/video.m3u8 -H "Referer: https://example.com/" -H "Cookie: session=abc"
+
 # 主播放列表（master）：默认下载码率最高的变体
 m3u8-falcon https://example.com/master.m3u8
 # ……也可以选择最低的变体
@@ -267,7 +270,22 @@ Logger.configure(.development())
 Logger.setOutputHandler { line in myLogger.info(line) }
 ```
 
-### 自定义密钥M3U8支持
+### 加密 M3U8 支持
+
+AES-128 加密的流会自动解密：每个密钥只下载一次（与分片使用相同的请求头和重试策略），
+支持密钥轮换、显式 IV 以及按序列号推导的 IV；分片在进程内解密（Apple 平台使用
+CommonCrypto，Linux 使用可移植实现，Linux 上请使用 release 构建以获得完整速度）。
+SAMPLE-AES 交给 FFmpeg 处理；只提供 DRM（如 FairPlay）的流会给出明确的错误提示。
+
+如果密钥服务器要求 Referer 或 Cookie，可以添加请求头：
+
+```swift
+let config = DIConfiguration.performanceOptimized()
+    .addingHeaders(["Referer": "https://example.com/"])
+await M3U8Falcon.initialize(with: config)
+```
+
+也可以通过 `DecryptionStrategy` 自行提供密钥：
 
 ```swift
 // 使用密钥和IV的自定义AES-128解密
@@ -289,6 +307,20 @@ try await M3U8Falcon.download(
 ```
 
 **密钥格式**：十六进制字符串（128位AES为32个字符）, 空格和`0x`前缀会自动移除
+
+### 后台下载、进度与取消
+
+```swift
+let handle = try await M3U8Falcon.startDownload(url: videoURL, name: "video")
+Task {
+    for await event in handle.events {
+        if case .progress(let p) = event { print("\(Int(p.progress * 100))%") }
+    }
+}
+// ……需要时可以取消：handle.cancel()（也会终止正在运行的 FFmpeg）
+let summary = try await handle.result()
+print("已保存到 \(summary.outputURL.path)")
+```
 
 ---
 

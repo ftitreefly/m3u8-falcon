@@ -255,7 +255,8 @@ public class M3U8Parser {
    * - Trims surrounding whitespace and drops blank lines.
    * - Moves each segment URI directly after its `#EXTINF` line. RFC 8216 allows other
    *   tags (e.g. `#EXT-X-PROGRAM-DATE-TIME`, `#EXT-X-DISCONTINUITY`, `#EXT-X-KEY`)
-   *   between `#EXTINF` and the URI; those tags are kept and emitted right after the URI.
+   *   between `#EXTINF` and the URI. Those tags apply to *that* segment, so they are
+   *   emitted right *before* its `#EXTINF` (where they keep the same meaning).
    *
    * The output is used both by the parser and by callers that rewrite the playlist,
    * so the N-th URI line after an `#EXTINF` always corresponds to the N-th media segment.
@@ -294,9 +295,9 @@ public class M3U8Parser {
         index += 1
         continue
       }
+      result.append(contentsOf: raw[(index + 1)..<uriIndex])
       result.append(line)
       result.append(raw[uriIndex])
-      result.append(contentsOf: raw[(index + 1)..<uriIndex])
       index = uriIndex + 1
     }
     return result

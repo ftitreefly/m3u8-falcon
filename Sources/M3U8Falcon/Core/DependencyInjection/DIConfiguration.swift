@@ -208,3 +208,24 @@ extension DIConfiguration {
         return nil
     }
 }
+
+// MARK: - Derived Configurations
+
+extension DIConfiguration {
+    /// Returns a copy with extra HTTP headers merged into `defaultHeaders`
+    /// (new values win). Headers apply to playlists, segments and key requests,
+    /// e.g. `Referer`, `Cookie` or `Authorization` required by a site.
+    public func addingHeaders(_ headers: [String: String]) -> DIConfiguration {
+        DIConfiguration(
+            ffmpegPath: ffmpegPath,
+            defaultHeaders: defaultHeaders.merging(headers) { _, new in new },
+            maxConcurrentDownloads: maxConcurrentDownloads,
+            downloadTimeout: downloadTimeout,
+            resourceTimeout: resourceTimeout,
+            retryAttempts: retryAttempts,
+            retryBackoffBase: retryBackoffBase,
+            logLevel: logLevel,
+            processTimeout: processTimeout
+        )
+    }
+}

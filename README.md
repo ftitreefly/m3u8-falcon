@@ -178,6 +178,9 @@ m3u8-falcon https://example.com/video.m3u8 --name my-video
 # Download to custom directory
 m3u8-falcon https://example.com/video.m3u8 --output /path/to/videos
 
+# Sites that check Referer/Cookie (applies to playlists, segments and key requests)
+m3u8-falcon https://example.com/video.m3u8 -H "Referer: https://example.com/" -H "Cookie: session=abc"
+
 # Master playlist: the highest-bandwidth variant is downloaded by default
 m3u8-falcon https://example.com/master.m3u8
 # ...or pick the lowest one
@@ -245,7 +248,21 @@ Logger.setOutputHandler { line in myLogger.info(line) }
 
 ### Encrypted M3U8 Support
 
-For encrypted M3U8 streams, you can provide custom AES-128 decryption using the `DecryptionStrategy` enum:
+AES-128 streams are decrypted automatically: keys are fetched once each (with the same
+headers and retries as segments), key rotation and explicit or sequence-number IVs are
+supported, and segments are decrypted in-process (CommonCrypto on Apple platforms, a
+portable implementation on Linux — use a release build there for full speed). SAMPLE-AES
+is handed to FFmpeg; DRM-only streams (e.g. FairPlay) are rejected with a clear error.
+
+If the key server needs a Referer or Cookie, add headers:
+
+```swift
+let config = DIConfiguration.performanceOptimized()
+    .addingHeaders(["Referer": "https://example.com/"])
+await M3U8Falcon.initialize(with: config)
+```
+
+You can also supply the key yourself using the `DecryptionStrategy` enum:
 
 ```swift
 // No decryption (default)
@@ -276,6 +293,20 @@ try await M3U8Falcon.download(
 
 - Whitespace and `0x` prefix are automatically stripped
 - IV is optional - if not provided, it will be derived from the segment sequence number
+
+### Background Downloads, Progress & Cancellation
+
+```swift
+let handle = try await M3U8Falcon.startDownload(url: videoURL, name: "video")
+Task {
+    for await event in handle.events {
+        if case .progress(let p) = event { print("\(Int(p.progress * 100))%") }
+    }
+}
+// ... later, if needed: handle.cancel()  (also stops a running FFmpeg)
+let summary = try await handle.result()
+print("Saved to \(summary.outputURL.path)")
+```
 
 
 ---

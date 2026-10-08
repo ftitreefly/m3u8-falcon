@@ -399,15 +399,24 @@ public struct TaskRequest: Sendable {
 /// }
 /// ```
 public protocol TaskManagerProtocol: Sendable {
-    /// Creates and executes a download task
+    /// Creates and executes a download task, returning when it has finished
     /// 
-    /// This method creates a new download task and executes it using the provided
-    /// request parameters.
+    /// Cancelling the calling task cancels the download.
     /// 
     /// - Parameter request: The task request containing all necessary parameters
     /// 
     /// - Throws: Various errors depending on the failure scenario
     func createTask(_ request: TaskRequest) async throws
+    
+    /// Starts a download task in the background and returns immediately
+    /// 
+    /// Use the handle to observe events, await the result, or cancel. Its `id`
+    /// works with `getTaskStatus(for:)` and `cancelTask(taskId:)`.
+    /// A default implementation based on `createTask(_:)` is provided.
+    /// 
+    /// - Parameter request: The task request containing all necessary parameters
+    /// - Returns: A handle to the running task (start-up errors surface via `result()`)
+    func startTask(_ request: TaskRequest) async -> DownloadTaskHandle
     
     /// Gets the current status of a task
     /// 
@@ -418,9 +427,13 @@ public protocol TaskManagerProtocol: Sendable {
     
     /// Cancels a running task
     /// 
+    /// Stops the download (including a running FFmpeg process); the task's status
+    /// becomes `.cancelled` once it has wound down. Cancelling a task that already
+    /// finished has no effect.
+    /// 
     /// - Parameter taskId: The unique identifier of the task to cancel
     /// 
-    /// - Throws: `ProcessingError` if the task is not found or cannot be cancelled
+    /// - Throws: `ProcessingError` if the task is not found
     func cancelTask(taskId: String) async throws
 }
 

@@ -166,8 +166,17 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     /// Logger instance injected via DI
     private let logger: LoggerProtocol
     
-    /// Active tasks indexed by task ID
+    /// Task records (running and recently finished) indexed by task ID
     private var tasks: [String: TaskInfo] = [:]
+    
+    /// Swift tasks of running downloads, for cancellation
+    private var running: [String: Task<DownloadSummary, Error>] = [:]
+    
+    /// Finished task IDs in completion order (oldest first)
+    private var finishedTaskIds: [String] = []
+    
+    /// Number of finished task records kept for `getTaskStatus(for:)`
+    public static let maxRetainedFinishedTasks = 100
     
     /// Number of currently active tasks
     private var activeTasksCount = 0
@@ -216,62 +225,92 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         self.logger = logger
     }
     
-    /// Creates and executes a new download task
+    /// Creates and executes a new download task, returning when it has finished
     /// 
     /// This method creates a new task for downloading and processing an M3U8 video file.
     /// The task will download the playlist, parse it, download all segments, and combine
-    /// them into a single video file.
+    /// them into a single video file. Cancelling the calling task cancels the download.
     /// 
     /// - Parameter request: The task request containing all necessary parameters
     /// 
     /// - Throws: 
     ///   - `ProcessingError.operationCancelled` if maximum concurrent tasks reached
+    ///   - `CancellationError` if the download was cancelled
     ///   - `ProcessingError` with various codes for different failure scenarios
     ///   - `NetworkError` if network requests fail
     ///   - `FileSystemError` if file operations fail
     public func createTask(_ request: TaskRequest) async throws {
+        let handle = await startTask(request)
+        _ = try await withTaskCancellationHandler {
+            try await handle.result()
+        } onCancel: {
+            handle.cancel()
+        }
+    }
+    
+    /// Starts a download task in the background and returns immediately
+    /// 
+    /// - Parameter request: The task request containing all necessary parameters
+    /// - Returns: A handle to observe, await or cancel the task. If the concurrency
+    ///   limit is reached, the handle's `result()` throws `ProcessingError.operationCancelled`.
+    public func startTask(_ request: TaskRequest) async -> DownloadTaskHandle {
+        let taskId = UUID().uuidString
+        let (events, continuation) = AsyncStream.makeStream(of: DownloadEvent.self)
+        
         guard activeTasksCount < maxConcurrentTasks else {
-            throw ProcessingError.operationCancelled("Maximum concurrent tasks reached")
+            continuation.finish()
+            let rejected = Task<DownloadSummary, Error> {
+                throw ProcessingError.operationCancelled("Maximum concurrent tasks reached")
+            }
+            return DownloadTaskHandle(id: taskId, events: events, task: rejected)
         }
         
-        let taskId = generateTaskId(for: request.url)
+        // Reserve the slot now (synchronously on the actor) so concurrent starts
+        // cannot exceed the limit; it is released exactly once when the task ends.
         activeTasksCount += 1
-        
         logger.debug(
             "Current active tasks: \(activeTasksCount)/\(maxConcurrentTasks)",
             category: .taskManager)
+        
+        let userHandler = request.eventHandler
+        let eventHandler: DownloadEventHandler = { event in
+            continuation.yield(event)
+            userHandler?(event)
+        }
+        tasks[taskId] = makeTaskInfo(id: taskId, request: request, eventHandler: eventHandler)
+        
+        let task = Task<DownloadSummary, Error> {
+            defer { continuation.finish() }
+            return try await self.runTask(taskId: taskId, verbose: request.verbose)
+        }
+        running[taskId] = task
+        return DownloadTaskHandle(id: taskId, events: events, task: task)
+    }
+    
+    /// Executes a started task and records its outcome
+    private func runTask(taskId: String, verbose: Bool) async throws -> DownloadSummary {
         defer {
             activeTasksCount -= 1
+            running[taskId] = nil
+            recordFinished(taskId)
             logger.debug(
-                "Task completed, current active tasks: \(activeTasksCount)/\(maxConcurrentTasks)",
+                "Task finished, current active tasks: \(activeTasksCount)/\(maxConcurrentTasks)",
                 category: .taskManager)
         }
-        
-        var taskInfo = TaskInfo(
-            id: taskId,
-            url: request.url,
-            baseUrl: request.baseUrl,
-            savedDirectory: request.savedDirectory,
-            fileName: request.fileName,
-            method: request.method,
-            decryptionStrategy: request.decryptionStrategy,
-            quality: request.quality,
-            eventHandler: request.eventHandler,
-            status: TaskStatus.pending,
-            startTime: Date(),
-            metrics: TaskMetrics()
-        )
-        
-        tasks[taskId] = taskInfo
+        guard var taskInfo = tasks[taskId] else {
+            throw ProcessingError.taskNotFound(taskId)
+        }
         
         do {
-            try await executeTaskWithMetrics(taskInfo: &taskInfo, verbose: request.verbose)
+            try Task.checkCancellation()
+            let summary = try await executeTaskWithMetrics(taskInfo: &taskInfo, verbose: verbose)
             taskInfo.status = TaskStatus.completed
             tasks[taskId] = taskInfo
             
             completedTasks += 1
             totalDownloadTime += taskInfo.metrics.downloadDuration
             totalProcessingTime += taskInfo.metrics.processingDuration
+            return summary
         } catch where error is CancellationError || Task.isCancelled {
             // URLSession reports cancellation as URLError(.cancelled); normalize it
             taskInfo.status = TaskStatus.cancelled
@@ -296,7 +335,41 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         }
     }
     
+    private func makeTaskInfo(id: String, request: TaskRequest, eventHandler: @escaping DownloadEventHandler) -> TaskInfo {
+        TaskInfo(
+            id: id,
+            url: request.url,
+            baseUrl: request.baseUrl,
+            savedDirectory: request.savedDirectory,
+            fileName: request.fileName,
+            method: request.method,
+            decryptionStrategy: request.decryptionStrategy,
+            quality: request.quality,
+            eventHandler: eventHandler,
+            status: TaskStatus.pending,
+            startTime: Date(),
+            metrics: TaskMetrics()
+        )
+    }
+    
+    /// Keeps the records of the most recent finished tasks; older ones are dropped
+    private func recordFinished(_ taskId: String) {
+        finishedTaskIds.append(taskId)
+        while finishedTaskIds.count > Self.maxRetainedFinishedTasks {
+            tasks.removeValue(forKey: finishedTaskIds.removeFirst())
+        }
+    }
+    
+    /// Updates the live status of a running task
+    private func updateStatus(_ taskId: String, _ status: TaskStatus) {
+        tasks[taskId]?.status = status
+    }
+    
     /// Gets the current status of a task
+    /// 
+    /// While segments download, the status is `.downloading(progress:)` with a value
+    /// between 0 and 1; while combining it is `.processing`. Records of the most recent
+    /// `maxRetainedFinishedTasks` finished tasks are kept.
     /// 
     /// - Parameter taskId: The unique identifier of the task
     /// 
@@ -307,16 +380,18 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     
     /// Cancels a running task
     /// 
+    /// Stops segment downloads and terminates a running FFmpeg process. The status
+    /// becomes `.cancelled` once the task has wound down. Cancelling a finished task
+    /// has no effect.
+    /// 
     /// - Parameter taskId: The unique identifier of the task to cancel
     /// 
-    /// - Throws: `ProcessingError` with code 4005 if the task is not found
+    /// - Throws: `ProcessingError.taskNotFound` (code 4010) if the task is unknown
     public func cancelTask(taskId: String) async throws {
-        guard tasks[taskId] != nil else {
+        guard tasks[taskId] != nil || running[taskId] != nil else {
             throw ProcessingError.taskNotFound(taskId)
         }
-        
-        tasks[taskId]?.status = TaskStatus.cancelled
-        activeTasksCount = max(0, activeTasksCount - 1)
+        running[taskId]?.cancel()
     }
     
     /// Gets performance metrics for monitoring and optimization
@@ -369,8 +444,9 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     /// - Parameters:
     ///   - taskInfo: The task information to execute
     ///   - verbose: Whether to output detailed information
+    @discardableResult
     private func executeTaskWithMetrics(taskInfo: inout TaskInfo, verbose: Bool = false)
-        async throws
+        async throws -> DownloadSummary
     {
         let workDir = try fileSystem.createTemporaryDirectory(taskInfo.url.absoluteString)
         logger.debug("Creating temporary directory: \(workDir.path)", category: .fileSystem)
@@ -410,12 +486,27 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         
         switch parseResult {
         case .media(let mediaPlaylist):
-            let segments = try Self.resolveSegments(of: mediaPlaylist)
-            try writeLocalPlaylist(
-                content, segments: segments, baseURL: mediaPlaylist.baseUrl, in: workDir)
-            try processUpdateCustomKeyAndIV(mediaPlaylist, taskInfo: taskInfo, in: workDir)
+            var segments = try Self.resolveSegments(of: mediaPlaylist)
+            let plan = try EncryptionPlan.make(
+                content: content, baseURL: mediaPlaylist.baseUrl, strategy: taskInfo.decryptionStrategy)
+            guard plan.segments.count == segments.count else {
+                throw ProcessingError.noValidSegments()
+            }
+            if plan.requiresFFmpegDecryption {
+                // SAMPLE-AES: FFmpeg decrypts while combining, from a local playlist
+                logger.debug("Playlist uses SAMPLE-AES; FFmpeg will decrypt", category: .processing)
+                try writeLocalPlaylist(
+                    content, segments: segments, baseURL: mediaPlaylist.baseUrl, in: workDir)
+                try processUpdateCustomKeyAndIV(mediaPlaylist, taskInfo: taskInfo, in: workDir)
+            } else {
+                // AES-128: segments are decrypted in-process right after download
+                for index in segments.indices {
+                    segments[index].encryption = plan.segments[index]
+                }
+            }
             try await processMediaPlaylistOptimized(
-                mediaPlaylist, segments: segments, taskInfo: &taskInfo, in: workDir, verbose: verbose)
+                mediaPlaylist, segments: segments, taskInfo: &taskInfo, in: workDir,
+                ffmpegDecrypts: plan.requiresFFmpegDecryption, verbose: verbose)
         case .master:
             throw ProcessingError.masterPlaylistsNotSupported()
         case .cancelled:
@@ -433,14 +524,16 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         // Step 5: Report the result
         let metrics = taskInfo.metrics
         let segmentDownload = max(0, metrics.processingDuration - metrics.combineDuration)
-        emit(.completed(DownloadSummary(
+        let summary = DownloadSummary(
             outputURL: outputURL,
             renamedBecauseExisting: renamed,
             totalBytes: metrics.totalBytes,
             segmentCount: metrics.segmentCount,
             downloadDuration: metrics.downloadDuration + segmentDownload,
             combineDuration: metrics.combineDuration
-        )), to: taskInfo.eventHandler)
+        )
+        emit(.completed(summary), to: taskInfo.eventHandler)
+        return summary
     }
     
     /// Download (or read) the playlist content of the task
@@ -522,6 +615,8 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         let url: URL
         /// File name used inside the task's working directory (index-based, collision-free)
         let localName: String
+        /// AES-128 encryption of this segment, decrypted in-process after download
+        var encryption: SegmentEncryption? = nil
     }
     
     /// Resolves every media segment to an absolute URL and a unique local file name.
@@ -723,13 +818,15 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         segments: [ResolvedSegment],
         taskInfo: inout TaskInfo,
         in workDir: URL,
+        ffmpegDecrypts: Bool,
         verbose: Bool = false
     ) async throws {
         taskInfo.metrics.segmentCount = segments.count
         
         // Download segments with progress tracking
+        updateStatus(taskInfo.id, .downloading(progress: 0))
         taskInfo.metrics.totalBytes = try await downloadSegmentsWithProgress(
-            segments, to: workDir, eventHandler: taskInfo.eventHandler)
+            segments, to: workDir, taskId: taskInfo.id, eventHandler: taskInfo.eventHandler)
         logger.debug(
             "Total processed: \(formatBytes(taskInfo.metrics.totalBytes)) data", category: .download
         )
@@ -738,10 +835,10 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         let outputPath = workDir.appendingPathComponent(
             getOutputFileName(from: taskInfo.url, customName: nil))
         let combineStartTime = Date()
+        updateStatus(taskInfo.id, .processing)
         emit(.combining, to: taskInfo.eventHandler)
-        // check if m3u8 file is encrypted
-        if !playlist.tags.keySegments.isEmpty {
-            logger.debug("Decrypting video segments, and combining...", category: .processing)
+        if ffmpegDecrypts {
+            logger.debug("Decrypting video segments with FFmpeg, and combining...", category: .processing)
             try await processor.decryptAndCombineSegments(
                 in: workDir,
                 with: Constants.FileNames.localM3U8,
@@ -788,10 +885,6 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         return (outputPath, suffix > 0)
     }
     
-    private func generateTaskId(for url: URL) -> String {
-        String(url.absoluteString.hash, radix: 16)
-    }
-    
     private func formatBytes(_ bytes: Int64) -> String {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .binary
@@ -809,13 +902,16 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     ///   - eventHandler: Receives a `.progress` event after each segment
     /// - Returns: Total number of bytes downloaded
     private func downloadSegmentsWithProgress(
-        _ segments: [ResolvedSegment], to directory: URL, eventHandler: DownloadEventHandler?
+        _ segments: [ResolvedSegment], to directory: URL, taskId: String, eventHandler: DownloadEventHandler?
     ) async throws -> Int64 {
         let (totalSegments, downloadStartTime) = (segments.count, Date())
         var (completedSegments, totalDownloadedBytes) = (0, Int64(0))
         
         let maxConcurrency = max(1, min(configuration.maxConcurrentDownloads, totalSegments))
         let configuration = self.configuration
+        // Keys are fetched once each, with the same headers and retries as playlists
+        let downloader = self.downloader
+        let keyStore = KeyStore { url in try await downloader.downloadRawData(from: url) }
         
         try await withThrowingTaskGroup(of: Int64.self) { group in
             var nextIndex = 0
@@ -827,7 +923,9 @@ public actor DefaultTaskManager: TaskManagerProtocol {
                     try await self.downloadSingleSegmentWithProgress(
                         url: segment.url,
                         to: directory.appendingPathComponent(segment.localName),
-                        config: configuration)
+                        config: configuration,
+                        encryption: segment.encryption,
+                        keyStore: keyStore)
                 }
             }
             
@@ -842,6 +940,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
                 totalDownloadedBytes += downloadedBytes
                 let elapsedTime = Date().timeIntervalSince(downloadStartTime)
                 let downloadSpeed = elapsedTime > 0 ? Double(totalDownloadedBytes) / elapsedTime : 0
+                updateStatus(taskId, .downloading(progress: Double(completedSegments) / Double(totalSegments)))
                 if eventHandler != nil {
                     // Sizes are unknown up front: extrapolate from completed segments
                     let averageSegmentBytes = Double(totalDownloadedBytes) / Double(completedSegments)
@@ -873,7 +972,8 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     ///   - config: The configuration to use for the download
     /// - Returns: The number of bytes downloaded
     private nonisolated func downloadSingleSegmentWithProgress(
-        url: URL, to destinationURL: URL, config: DIConfiguration
+        url: URL, to destinationURL: URL, config: DIConfiguration,
+        encryption: SegmentEncryption?, keyStore: KeyStore
     ) async throws -> Int64 {
         var request = URLRequest(url: url, timeoutInterval: config.downloadTimeout)
         
@@ -897,6 +997,18 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         try? fileSystem.removeItem(at: location) // Clean up temp file
         
         let fileSize = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        
+        if let encryption {
+            let key = try await keyStore.key(for: encryption.key)
+            let ciphertext = try Data(contentsOf: destinationURL)
+            let plaintext: Data
+            do {
+                plaintext = try AES128CBC.decrypt(ciphertext, key: key, iv: encryption.iv)
+            } catch let error as ProcessingError where error.code == 4022 {
+                throw ProcessingError.decryptionFailed("\(url.lastPathComponent): \(error.message)")
+            }
+            try plaintext.write(to: destinationURL, options: .atomic)
+        }
         return Int64(fileSize)
     }
 }

@@ -30,6 +30,9 @@ import Foundation
 /// - 4017: Invalid command
 /// - 4018: Platform-specific error
 /// - 4019: Master playlist has no usable variant
+/// - 4020: Unsupported encryption method
+/// - 4021: Invalid decryption key
+/// - 4022: Decryption failed
 public struct ProcessingError: M3U8FalconError {
     public let domain = "M3U8Falcon.Processing"
     public let code: Int
@@ -57,6 +60,9 @@ public struct ProcessingError: M3U8FalconError {
         case 4017: return "Verify the command path and ensure it is executable."
         case 4018: return "Check system resources and permissions."
         case 4019: return "The master playlist does not list any usable variant stream; check the URL."
+        case 4020: return "Only AES-128 (and SAMPLE-AES via FFmpeg) with the identity key format can be decrypted; DRM-protected streams are not supported."
+        case 4021: return "The key must be 16 bytes (32 hex digits). If the key URL needs cookies or a referer, add them to DIConfiguration.defaultHeaders, or pass the key with --key."
+        case 4022: return "Check the key and IV (--key / --iv); a wrong key usually shows up as invalid padding."
         default: return "Verify external tools are installed and retry the operation."
         }
     }
@@ -128,6 +134,33 @@ public struct ProcessingError: M3U8FalconError {
             underlyingError: nil,
             message: "Master playlist contains no usable variant stream",
             operation: "variant selection"
+        )
+    }
+
+    public static func unsupportedEncryption(_ method: String) -> ProcessingError {
+        ProcessingError(
+            code: 4020,
+            underlyingError: nil,
+            message: "Unsupported encryption: \(method)",
+            operation: "decryption"
+        )
+    }
+
+    public static func invalidDecryptionKey(_ reason: String) -> ProcessingError {
+        ProcessingError(
+            code: 4021,
+            underlyingError: nil,
+            message: "Invalid decryption key: \(reason)",
+            operation: "decryption"
+        )
+    }
+
+    public static func decryptionFailed(_ reason: String) -> ProcessingError {
+        ProcessingError(
+            code: 4022,
+            underlyingError: nil,
+            message: "Decryption failed: \(reason)",
+            operation: "decryption"
         )
     }
 

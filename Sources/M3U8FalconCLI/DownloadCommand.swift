@@ -103,6 +103,13 @@ struct DownloadCommand: AsyncParsableCommand {
     @Option(name: [.short, .long], help: "Variant to pick from a master playlist: highest or lowest")
     var quality: DownloadQuality = .highest
     
+    /// Extra HTTP headers (repeatable), e.g. a Referer or Cookie required by the site
+    /// 
+    /// Applied to playlist, segment and decryption-key requests.
+    /// Example: `-H "Referer: https://example.com/" -H "Cookie: session=abc"`
+    @Option(name: [.customShort("H"), .long], help: "Extra HTTP header 'Name: value' for all requests, incl. keys (repeatable)")
+    var header: [String] = []
+    
     /// Custom AES-128 decryption key (hex string)
     /// 
     /// When provided, this key will be used to decrypt encrypted video segments,
@@ -134,7 +141,10 @@ struct DownloadCommand: AsyncParsableCommand {
     ///   - `ExitCode.failure` if URL is invalid or download fails
     ///   - Various network and file system errors during download
     mutating func run() async throws {
-        await M3U8Falcon.initialize(verbose: verbose)
+        let extraHeaders = try Self.parseHeaders(header)
+        await M3U8Falcon.initialize(
+            with: DIConfiguration.performanceOptimized().addingHeaders(extraHeaders),
+            verbose: verbose)
         
         try await validateFFmpegAvailability()
 
@@ -340,6 +350,25 @@ private extension DownloadCommand {
         } catch {
             // Silently fail if metrics are not available
         }
+    }
+
+    /// Parses `Name: value` header arguments
+    static func parseHeaders(_ values: [String]) throws -> [String: String] {
+        var headers: [String: String] = [:]
+        for value in values {
+            guard let colon = value.firstIndex(of: ":") else {
+                OutputFormatter.printError("Invalid header '\(value)'. Use the form 'Name: value'.")
+                throw ExitCode.failure
+            }
+            let name = value[..<colon].trimmingCharacters(in: .whitespaces)
+            let content = value[value.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, !name.contains(" ") else {
+                OutputFormatter.printError("Invalid header name in '\(value)'.")
+                throw ExitCode.failure
+            }
+            headers[name] = content
+        }
+        return headers
     }
 
     /// Validates that a string is a valid hex string of exactly 32 characters (16 bytes)

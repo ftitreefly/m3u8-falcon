@@ -18,7 +18,20 @@ final class MockNetworkClient: NetworkClientProtocol, @unchecked Sendable {
     }
     
     private var responses: [URL: Result<Payload, Error>] = [:]
+    private var recordedRequests: [URLRequest] = []
     private let lock = NSLock()
+    
+    /// All requests received (data and download), in order
+    var requests: [URLRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedRequests
+    }
+    
+    /// Requests received for a given URL
+    func requests(for url: URL) -> [URLRequest] {
+        requests.filter { $0.url == url }
+    }
     
     func registerSuccess(
         url: URL,
@@ -45,6 +58,7 @@ final class MockNetworkClient: NetworkClientProtocol, @unchecked Sendable {
         guard let url = request.url else {
             throw URLError(.badURL)
         }
+        record(request)
         let result = fetchResult(for: url)
         switch result {
         case .success(let payload):
@@ -60,6 +74,7 @@ final class MockNetworkClient: NetworkClientProtocol, @unchecked Sendable {
         guard let url = request.url else {
             throw URLError(.badURL)
         }
+        record(request)
         let result = fetchResult(for: url)
         switch result {
         case .success(let payload):
@@ -83,6 +98,12 @@ final class MockNetworkClient: NetworkClientProtocol, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return responses[url]
+    }
+    
+    private func record(_ request: URLRequest) {
+        lock.lock()
+        recordedRequests.append(request)
+        lock.unlock()
     }
 }
 

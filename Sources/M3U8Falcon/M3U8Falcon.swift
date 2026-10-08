@@ -173,6 +173,50 @@ public struct M3U8Falcon {
         try await taskManager.createTask(request)
     }
     
+    /// Starts a download in the background and returns immediately
+    /// 
+    /// Same parameters as `download(...)`. Use the returned handle to follow progress,
+    /// await the result, or cancel the download (which also stops a running FFmpeg).
+    /// 
+    /// ```swift
+    /// let handle = try await M3U8Falcon.startDownload(url: url, name: "video")
+    /// for await event in handle.events {
+    ///     if case .progress(let p) = event { print("\(Int(p.progress * 100))%") }
+    /// }
+    /// let summary = try await handle.result()   // or: handle.cancel()
+    /// ```
+    /// 
+    /// - Returns: A handle to the running download
+    /// - Throws: `ConfigurationError.notInitialized()` if `initialize()` has not been called,
+    ///   `FileSystemError.failedToCreateDirectory` if the output directory cannot be created.
+    ///   Download errors are reported by the handle's `result()`.
+    public static func startDownload(
+        _ method: Method? = nil,
+        url: URL,
+        savedDirectory: URL? = nil,
+        name: String? = nil,
+        strategy: DecryptionStrategy? = nil,
+        quality: DownloadQuality = .highest,
+        onEvent: DownloadEventHandler? = nil
+    ) async throws -> DownloadTaskHandle {
+        guard await GlobalDependencies.shared.isConfigured() else {
+            throw ConfigurationError.notInitialized()
+        }
+        let method = method ?? Method.infer(from: url)
+        let request = TaskRequest(
+            url: url,
+            baseUrl: method.baseURL ?? url.deletingLastPathComponent(),
+            savedDirectory: try await resolvedDirectory(savedDirectory),
+            fileName: name,
+            method: method,
+            decryptionStrategy: strategy ?? .normal,
+            quality: quality,
+            eventHandler: onEvent
+        )
+        let taskManager = try await GlobalDependencies.shared.resolve(TaskManagerProtocol.self)
+        return await taskManager.startTask(request)
+    }
+    
     /// Parses an M3U8 file and returns the parsed result using dependency injection
     /// 
     /// This method downloads and parses an M3U8 playlist file, returning a structured
