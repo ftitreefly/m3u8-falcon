@@ -55,6 +55,17 @@ public final class DefaultM3U8ExtractorRegistry: M3U8ExtractorRegistryProtocol, 
     /// Extractor metadata for tracking (flattened view)
     private var extractorMetadata: [String: ExtractorInfo] = [:]
     
+    /// Guards `registrations` and `extractorMetadata`. The registry is shared across
+    /// tasks (it is `Sendable`), so every access to mutable state goes through `locked`.
+    /// The lock is never held across an `await`.
+    private let lock = NSLock()
+    
+    private func locked<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+    
     /// Initializes a new extractor registry
     /// 
     /// - Parameters:
@@ -143,17 +154,14 @@ public final class DefaultM3U8ExtractorRegistry: M3U8ExtractorRegistryProtocol, 
         let domains = extractor.getSupportedDomains()
         let name = String(describing: type(of: extractor))
         
-        func append(domain: String) {
-            let extractorInfo = extractor.getExtractorInfo()
-            let reg = Registration(domain: domain, priority: priority, extractor: extractor, info: extractorInfo)
-            registrations[domain, default: []].append(reg)
-            extractorMetadata["\(extractorInfo.name)@\(domain)#\(priority)"] = extractorInfo
-        }
-        
-        if domains.isEmpty {
-            append(domain: "*")
-        } else {
-            for domain in domains { append(domain: domain) }
+        let extractorInfo = extractor.getExtractorInfo()
+        let targetDomains = domains.isEmpty ? ["*"] : domains.map(Self.normalizedDomain)
+        locked {
+            for domain in targetDomains {
+                let reg = Registration(domain: domain, priority: priority, extractor: extractor, info: extractorInfo)
+                registrations[domain, default: []].append(reg)
+                extractorMetadata["\(extractorInfo.name)@\(domain)#\(priority)"] = extractorInfo
+            }
         }
         
         logger.debug("Registered extractor: \(name) priority=\(priority) for domains: \(domains.isEmpty ? ["*"] : domains)", category: .extraction)
@@ -180,7 +188,7 @@ public final class DefaultM3U8ExtractorRegistry: M3U8ExtractorRegistryProtocol, 
         }
         
         // Collect candidate registrations by matching domain rules
-        let candidates = candidateRegistrations(forHost: host)
+        let candidates = locked { candidateRegistrations(forHost: host.lowercased()) }
         
         // Ensure the default extractor is always considered at lowest priority
         let defaultInfo = defaultExtractor.getExtractorInfo()
@@ -223,13 +231,17 @@ public final class DefaultM3U8ExtractorRegistry: M3U8ExtractorRegistryProtocol, 
         let merged = mergeAndSort(linksArrays: collected)
         if !merged.isEmpty { return merged }
         
-        // If everything failed or produced nothing, fallback to default explicitly
-        do {
-            let fallback = try await defaultExtractor.extractM3U8Links(from: url, options: options)
-            let deduped = mergeAndSort(linksArrays: [fallback])
-            if !deduped.isEmpty { return deduped }
-        } catch {
-            failures.append(error)
+        // If everything failed or produced nothing, fall back to the default extractor,
+        // unless it already ran as one of the candidates (avoids fetching the page twice).
+        let defaultAlreadyRan = sorted.contains { $0.domain == "*" && $0.priority == Int.min }
+        if !defaultAlreadyRan {
+            do {
+                let fallback = try await defaultExtractor.extractM3U8Links(from: url, options: options)
+                let deduped = mergeAndSort(linksArrays: [fallback])
+                if !deduped.isEmpty { return deduped }
+            } catch {
+                failures.append(error)
+            }
         }
         
         // Return an aggregated error
@@ -243,7 +255,7 @@ public final class DefaultM3U8ExtractorRegistry: M3U8ExtractorRegistryProtocol, 
     /// 
     /// - Returns: Array of extractor information
     public func getRegisteredExtractors() -> [ExtractorInfo] {
-        return Array(extractorMetadata.values)
+        locked { Array(extractorMetadata.values) }
     }
     
     // MARK: - Private Methods
@@ -252,8 +264,10 @@ public final class DefaultM3U8ExtractorRegistry: M3U8ExtractorRegistryProtocol, 
     private func registerDefaultExtractor() {
         let info = defaultExtractor.getExtractorInfo()
         let reg = Registration(domain: "*", priority: Int.min, extractor: defaultExtractor, info: info)
-        registrations["*", default: []].append(reg)
-        extractorMetadata["Default@*#\(Int.min)"] = info
+        locked {
+            registrations["*", default: []].append(reg)
+            extractorMetadata["Default@*#\(Int.min)"] = info
+        }
     }
     
     /// Finds candidate extractor registrations for a host
@@ -269,8 +283,9 @@ public final class DefaultM3U8ExtractorRegistry: M3U8ExtractorRegistryProtocol, 
         // Exact domain
         if let regs = registrations[host] { result.append(contentsOf: regs) }
         
-        // Suffix matches (e.g., sub.domain.com matches domain.com)
-        for (domain, regs) in registrations where domain != "*" && host.hasSuffix(domain) && domain != host {
+        // Subdomain matches on a label boundary: sub.domain.com matches domain.com,
+        // but evildomain.com does not
+        for (domain, regs) in registrations where domain != "*" && domain != host && host.hasSuffix("." + domain) {
             result.append(contentsOf: regs)
         }
         
@@ -329,10 +344,13 @@ extension DefaultM3U8ExtractorRegistry {
     /// 
     /// - Parameter domain: The domain to unregister the extractor from
     public func unregisterExtractor(for domain: String) {
-        registrations.removeValue(forKey: domain)
-        // Remove metadata entries that reference this domain
-        extractorMetadata = extractorMetadata.filter { key, _ in
-            return !key.contains("@\(domain)#")
+        let domain = Self.normalizedDomain(domain)
+        locked {
+            registrations.removeValue(forKey: domain)
+            // Remove metadata entries that reference this domain
+            extractorMetadata = extractorMetadata.filter { key, _ in
+                !key.contains("@\(domain)#")
+            }
         }
         logger.debug("Unregistered extractors for domain: \(domain)", category: .extraction)
     }
@@ -343,8 +361,7 @@ extension DefaultM3U8ExtractorRegistry {
     /// 
     /// - Returns: `true` if an extractor is registered for the domain, `false` otherwise
     public func hasExtractor(for domain: String) -> Bool {
-        guard let regs = registrations[domain] else { return false }
-        return !regs.isEmpty
+        locked { !(registrations[Self.normalizedDomain(domain)] ?? []).isEmpty }
     }
     
     /// Gets the extractor for a specific domain
@@ -353,7 +370,15 @@ extension DefaultM3U8ExtractorRegistry {
     /// 
     /// - Returns: The extractor for the domain, or `nil` if not found
     public func getExtractor(for domain: String) -> M3U8LinkExtractorProtocol? {
-        guard let regs = registrations[domain], !regs.isEmpty else { return nil }
-        return regs.max(by: { $0.priority < $1.priority })?.extractor
+        locked {
+            registrations[Self.normalizedDomain(domain)]?
+                .max(by: { $0.priority < $1.priority })?.extractor
+        }
+    }
+    
+    /// Host names are case-insensitive; a leading "." is tolerated.
+    static func normalizedDomain(_ domain: String) -> String {
+        let lowered = domain.lowercased()
+        return lowered.hasPrefix(".") ? String(lowered.dropFirst()) : lowered
     }
 }

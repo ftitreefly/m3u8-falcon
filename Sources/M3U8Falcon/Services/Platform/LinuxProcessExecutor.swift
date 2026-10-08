@@ -19,8 +19,11 @@ final class LinuxProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable {
         timeout: TimeInterval?,
         workingDirectory: String?
     ) async throws -> ProcessResult {
+        try Task.checkCancellation()
+        let terminable = TerminableProcess()
         
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             let outputPipe = Pipe()
             let errorPipe = Pipe()
@@ -98,6 +101,12 @@ final class LinuxProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable {
                 // Wait for pipe readers to finish
                 readGroup.wait()
                 
+                // Stopped by us (cancellation/timeout): report that, not the signal status
+                if let stopError = terminable.stopError {
+                    safeResume(.failure(stopError))
+                    return
+                }
+                
                 let result = ProcessResult(
                     exitCode: process.terminationStatus,
                     output: outputData.get(),
@@ -111,17 +120,19 @@ final class LinuxProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable {
             var timeoutWorkItem: DispatchWorkItem?
             if let timeout = timeout {
                 let workItem = DispatchWorkItem {
-                    if process.isRunning {
-                        process.terminate()
-                        safeResume(.failure(ProcessingError.timeout(duration: timeout)))
-                    }
+                    terminable.stop(.timedOut(timeout))
                 }
                 timeoutWorkItem = workItem
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: workItem)
             }
             
             do {
-                try process.run()
+                // Swift concurrency / Dispatch worker threads block most signals, and
+                // on Linux the spawned child inherits the calling thread's signal mask.
+                // A child with SIGTERM blocked cannot be stopped gracefully (and FFmpeg
+                // would ignore Ctrl-C), so spawn it with an empty mask.
+                try Self.runWithDefaultSignalMask(process)
+                terminable.attach(process)
                 
                 // Write input if provided
                 if let input = input {
@@ -134,7 +145,21 @@ final class LinuxProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable {
                 timeoutWorkItem?.cancel()
                 safeResume(.failure(error))
             }
+          }
+        } onCancel: {
+            terminable.stop(.cancelled)
         }
+    }
+    
+    /// Launches `process` with an empty signal mask on the calling thread, restoring
+    /// the thread's previous mask immediately afterwards.
+    static func runWithDefaultSignalMask(_ process: Process) throws {
+        var emptyMask = sigset_t()
+        var previousMask = sigset_t()
+        sigemptyset(&emptyMask)
+        pthread_sigmask(SIG_SETMASK, &emptyMask, &previousMask)
+        defer { pthread_sigmask(SIG_SETMASK, &previousMask, nil) }
+        try process.run()
     }
 }
 

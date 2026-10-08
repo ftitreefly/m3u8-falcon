@@ -41,11 +41,18 @@ public struct DefaultM3U8Downloader: M3U8DownloaderProtocol {
     
     /// Downloads textual M3U8 content from the given URL
     /// - Parameter url: M3U8 URL
-    /// - Returns: UTF-8 string content (empty if decoding fails)
+    /// - Returns: The decoded text. Invalid UTF-8 is replaced rather than dropped
+    ///   (see `Data.decodedText()`), so an empty string really means empty content.
     /// - Throws: `NetworkError` when request fails or non-200 status received
     public func downloadContent(from url: URL) async throws -> String {
         let data = try await downloadRawData(from: url)
-        return String(data: data, encoding: .utf8) ?? ""
+        let (text, isLossy) = data.decodedText()
+        if isLossy {
+            Logger.warning(
+                "Playlist is not valid UTF-8, invalid bytes were replaced: \(url.absoluteString)",
+                category: .network)
+        }
+        return text
     }
     
     /// Downloads raw data from a given URL using a reusable URLSession

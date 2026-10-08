@@ -187,10 +187,12 @@ public final class DefaultM3U8LinkExtractor: M3U8LinkExtractorProtocol {
             throw NetworkError.invalidResponse(url)
         }
         
-        guard let content = String(data: data, encoding: .utf8) else {
-            throw ParsingError.invalidEncoding(url.absoluteString)
+        // Pages in legacy encodings (e.g. GBK) are common; the URLs we look for are
+        // ASCII, so a lossy UTF-8 decode keeps them intact.
+        let (content, isLossy) = data.decodedText()
+        if isLossy {
+            logger.debug("Page is not valid UTF-8, decoded lossily: \(url.absoluteString)", category: .extraction)
         }
-        
         return content
     }
 

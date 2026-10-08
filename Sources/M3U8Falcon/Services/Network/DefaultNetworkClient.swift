@@ -65,29 +65,35 @@ public actor DefaultNetworkClient: NetworkClientProtocol {
         retryStrategy: RetryStrategy = ExponentialBackoffRetryStrategy(),
         fileSystem: FileSystemServiceProtocol
     ) {
+        self.init(
+            configuration: configuration,
+            retryStrategy: retryStrategy,
+            fileSystem: fileSystem,
+            baseSessionConfiguration: .default
+        )
+    }
+    
+    /// Testing seam: allows supplying the base `URLSessionConfiguration`
+    /// (e.g. with custom `protocolClasses`); all client settings are applied on top.
+    init(
+        configuration: DIConfiguration,
+        retryStrategy: RetryStrategy,
+        fileSystem: FileSystemServiceProtocol,
+        baseSessionConfiguration: URLSessionConfiguration
+    ) {
         // Configure URLSession with optimized settings
-        let sessionConfig = URLSessionConfiguration.default
+        let sessionConfig = baseSessionConfiguration
         
         // Connection pooling settings
         sessionConfig.httpMaximumConnectionsPerHost = configuration.maxConcurrentDownloads
         sessionConfig.timeoutIntervalForRequest = configuration.downloadTimeout
         sessionConfig.timeoutIntervalForResource = configuration.resourceTimeout
         
-        // Cache configuration
-        #if canImport(Darwin)
-        sessionConfig.urlCache = URLCache(
-            memoryCapacity: 50 * 1024 * 1024,   // 50 MB memory cache
-            diskCapacity: 100 * 1024 * 1024,    // 100 MB disk cache
-            directory: nil
-        )
-        #else
-        sessionConfig.urlCache = URLCache(
-            memoryCapacity: 50 * 1024 * 1024,
-            diskCapacity: 100 * 1024 * 1024,
-            diskPath: nil
-        )
-        #endif
-        sessionConfig.requestCachePolicy = .returnCacheDataElseLoad
+        // No HTTP caching: playlists of live/event streams change between requests
+        // (a cached copy would be stale), and segments are downloaded exactly once,
+        // so caching them only costs memory and disk.
+        sessionConfig.urlCache = nil
+        sessionConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
         
         // Cookie and credential management
         sessionConfig.httpCookieAcceptPolicy = .never
@@ -188,7 +194,7 @@ public actor DefaultNetworkClient: NetworkClientProtocol {
                 }
                 
                 // Calculate and wait for retry delay
-                let delay = retryStrategy.delayBeforeRetry(attempt: attempt)
+                let delay = Self.retryDelay(for: error, attempt: attempt, strategy: retryStrategy)
                 Logger.debug(
                     "Retrying in \(String(format: "%.2f", delay)) seconds...",
                     category: .network
@@ -237,13 +243,24 @@ public actor DefaultNetworkClient: NetworkClientProtocol {
                     break
                 }
                 
-                let delay = retryStrategy.delayBeforeRetry(attempt: attempt)
+                let delay = Self.retryDelay(for: error, attempt: attempt, strategy: retryStrategy)
                 Logger.debug("Retrying download in \(String(format: "%.2f", delay)) seconds...", category: .network)
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
         }
         
         throw lastError ?? NetworkError.unknownError()
+    }
+    
+    /// Maximum delay honored from a server's `Retry-After` header
+    static let maxRetryAfter: TimeInterval = 60
+    
+    /// Delay before the next attempt: the strategy's backoff, or the server's
+    /// `Retry-After` (capped at `maxRetryAfter`) when that is longer.
+    static func retryDelay(for error: Error, attempt: Int, strategy: RetryStrategy) -> TimeInterval {
+        let backoff = strategy.delayBeforeRetry(attempt: attempt)
+        guard let serverDelay = (error as? NetworkError)?.retryAfter else { return backoff }
+        return max(backoff, min(serverDelay, maxRetryAfter))
     }
     
     /// Validates the HTTP response

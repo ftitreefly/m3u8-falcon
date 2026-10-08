@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`DIConfiguration.processTimeout`**: Maximum run time of one FFmpeg invocation (default 3600 s, `nil` = unlimited); `DefaultCommandExecutor(timeout:)`.
+- `ProcessLifecycleTests`, `NetworkPolicyTests` and `RegistryAndEncodingTests` suites.
 - **Master Playlist Support**: Master playlists are detected automatically; the highest-bandwidth variant is downloaded by default (`--quality lowest` / `DownloadQuality.lowest` picks the lowest). Variant URLs resolve relative to the master playlist, for both web and local sources. A warning is printed when the chosen variant uses a separate audio rendition (not downloaded yet).
 - **`quality` Parameter**: `M3U8Falcon.download(..., quality:)`, `TaskRequest.quality` and CLI `-q/--quality`.
 - **Playlist Type Detection**: `M3U8Falcon.parse()` now returns `.master` for master playlists (previously they were parsed as empty media playlists).
@@ -15,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `RegressionTests` suite (16 tests) covering the fixes above.
 
 ### Fixed
+- **FFmpeg Can Be Stopped**: External commands now honor a timeout and Swift task cancellation. The process receives SIGTERM, then SIGKILL after a 2 s grace period; callers get `ProcessingError.timeout` / `CancellationError` instead of a raw signal exit status. `CancellationError` is no longer wrapped into `ProcessingError` by the command executor or the task manager, and cancelled tasks are marked `.cancelled`.
+- **Linux: Children Inherited a Blocked SIGTERM**: Processes spawned from Swift concurrency threads inherited a signal mask blocking SIGTERM/SIGINT, so they could not be terminated gracefully. They are now spawned with an empty signal mask.
+- **No HTTP Caching**: The network client no longer uses a URL cache (`returnCacheDataElseLoad` with 100 MB disk cache); live/event playlists were served stale and segments wasted cache space.
+- **429 / 408 Retried, `Retry-After` Honored**: These statuses are now retried; a server `Retry-After` (seconds or HTTP-date, capped at 60 s) lengthens the backoff. `NetworkError` exposes `statusCode` and `retryAfter`.
+- **Extractor Registry Data Race**: `DefaultM3U8ExtractorRegistry` (declared `Sendable`) mutated its dictionaries without synchronization; concurrent use could crash. All state is now lock-protected (never held across `await`).
+- **Registry Domain Matching**: Suffix matching now respects label boundaries (`evilyoutube.com` no longer matches `youtube.com`) and is case-insensitive.
+- **Duplicate Page Fetch**: When no extractor found links, the default extractor ran twice; it now runs once.
+- **Non-UTF-8 Playlists**: `downloadContent` returned an empty string for non-UTF-8 content (reported as "empty content"). Text is now decoded strictly as UTF-8, then UTF-16 (BOM), then lossily, keeping tags and ASCII URIs intact. Pages in legacy encodings (e.g. GBK) no longer fail link extraction.
 - **FFmpeg Argument Order**: Global options (`-hide_banner -nostdin -loglevel`) and input options (`-fflags +genpts`) now precede `-i`; the output path is always last. Previously `-v verbose` was appended after the output (ignored) and `decryptSegment` placed `-hwaccel` after `-i` (rejected by FFmpeg).
 - **Pointless Hardware-Acceleration Probe Removed**: Stream copy (`-c copy`) does not decode, so `-hwaccel` had no effect while costing an extra `ffmpeg -hwaccels` run per call.
 - **FFmpeg Errors No Longer Swallowed**: Failures now surface FFmpeg's real exit code and stderr (tail-truncated) instead of "Unknown error after N attempts". Only network-related failures are retried; deterministic ones fail immediately. When both decrypt strategies fail, the error of the local-playlist attempt is reported.

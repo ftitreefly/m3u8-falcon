@@ -18,8 +18,11 @@ final class DarwinProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable 
         timeout: TimeInterval?,
         workingDirectory: String?
     ) async throws -> ProcessResult {
+        try Task.checkCancellation()
+        let terminable = TerminableProcess()
         
-        return try await withCheckedThrowingContinuation { continuation in
+        return try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             let outputPipe = Pipe()
             let errorPipe = Pipe()
@@ -74,6 +77,12 @@ final class DarwinProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable 
                 outputData.append(remainingOutput)
                 errorData.append(remainingError)
                 
+                // Stopped by us (cancellation/timeout): report that, not the signal status
+                if let stopError = terminable.stopError {
+                    safeResume(.failure(stopError))
+                    return
+                }
+                
                 let result = ProcessResult(
                     exitCode: process.terminationStatus,
                     output: outputData.get(),
@@ -87,10 +96,7 @@ final class DarwinProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable 
             var timeoutWorkItem: DispatchWorkItem?
             if let timeout = timeout {
                 let workItem = DispatchWorkItem {
-                    if process.isRunning {
-                        process.terminate()
-                        safeResume(.failure(ProcessingError.timeout(duration: timeout)))
-                    }
+                    terminable.stop(.timedOut(timeout))
                 }
                 timeoutWorkItem = workItem
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: workItem)
@@ -98,6 +104,7 @@ final class DarwinProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable 
             
             do {
                 try process.run()
+                terminable.attach(process)
                 
                 // Write input if provided
                 if let input = input {
@@ -109,6 +116,9 @@ final class DarwinProcessExecutor: ProcessExecutorProtocol, @unchecked Sendable 
                 timeoutWorkItem?.cancel()
                 safeResume(.failure(error))
             }
+          }
+        } onCancel: {
+            terminable.stop(.cancelled)
         }
     }
 }

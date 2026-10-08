@@ -53,6 +53,10 @@ public struct DIConfiguration: Sendable {
     /// Minimum log level for the logger
     public var logLevel: LogLevel
     
+    /// Maximum run time of a single external command (FFmpeg) in seconds.
+    /// The process is terminated (SIGTERM, then SIGKILL) when exceeded. `nil` disables the limit.
+    public let processTimeout: TimeInterval?
+    
     /// Initializes a new configuration instance
     /// 
     /// - Parameters:
@@ -64,6 +68,7 @@ public struct DIConfiguration: Sendable {
     ///   - retryAttempts: Max automatic retry attempts for transient failures (default: 0)
     ///   - retryBackoffBase: Base seconds for exponential backoff (default: 0.5)
     ///   - logLevel: Minimum log level for logger (default: .info)
+    ///   - processTimeout: Maximum run time of one FFmpeg invocation in seconds (default: 3600; `nil` = unlimited)
     /// 
     /// Note: For decryption, use `DecryptionStrategy` parameter in `M3U8Falcon.download()` method instead of configuration-level keys.
     public init(
@@ -74,7 +79,8 @@ public struct DIConfiguration: Sendable {
         resourceTimeout: TimeInterval? = nil,
         retryAttempts: Int = 0,
         retryBackoffBase: TimeInterval = 0.5,
-        logLevel: LogLevel = .info
+        logLevel: LogLevel = .info,
+        processTimeout: TimeInterval? = 3600
     ) {
         self.ffmpegPath = ffmpegPath
         self.defaultHeaders = defaultHeaders
@@ -84,6 +90,7 @@ public struct DIConfiguration: Sendable {
         self.retryAttempts = max(0, retryAttempts)
         self.retryBackoffBase = max(0, retryBackoffBase)
         self.logLevel = logLevel
+        self.processTimeout = processTimeout.map { max(1, $0) }
     }
 }
 

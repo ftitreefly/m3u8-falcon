@@ -144,8 +144,8 @@ public struct ExponentialBackoffRetryStrategy: RetryStrategy {
                 return true
             case 1004: // Server error (5xx) - retry (transient)
                 return true
-            case 1005: // Client error (4xx) - don't retry (permanent)
-                return false
+            case 1005: // Client error (4xx) - permanent, except 408 / 429
+                return networkError.isRetryableClientError
             case 1006: // Invalid/unsupported response - don't retry (permanent)
                 return false
             case 1007: // Unknown error - don't retry (unsafe)

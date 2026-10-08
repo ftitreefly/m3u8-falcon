@@ -38,15 +38,21 @@ public struct DefaultCommandExecutor: CommandExecutorProtocol {
   /// Platform-specific process executor
   private let processExecutor: ProcessExecutorProtocol
   
+  /// Maximum run time per command; the process is terminated when exceeded (`nil` = no limit)
+  private let timeout: TimeInterval?
+  
   /// Initializes a new command executor
-  /// - Parameter processExecutor: Platform-specific executor (auto-selected if nil)
-  public init(processExecutor: ProcessExecutorProtocol? = nil) {
+  /// - Parameters:
+  ///   - processExecutor: Platform-specific executor (auto-selected if nil)
+  ///   - timeout: Maximum run time per command in seconds; `nil` disables the limit
+  public init(processExecutor: ProcessExecutorProtocol? = nil, timeout: TimeInterval? = nil) {
     if let executor = processExecutor {
       self.processExecutor = executor
     } else {
       // Auto-select based on platform using typealias
       self.processExecutor = DefaultProcessExecutor()
     }
+    self.timeout = timeout
   }
   
   /// Executes a shell command with arguments
@@ -79,7 +85,7 @@ public struct DefaultCommandExecutor: CommandExecutorProtocol {
         executable: command,
         arguments: arguments,
         input: nil,
-        timeout: nil,
+        timeout: timeout,
         workingDirectory: workingDirectory
       )
       
@@ -92,6 +98,9 @@ public struct DefaultCommandExecutor: CommandExecutorProtocol {
     } catch let error as ProcessingError {
       // Re-throw ProcessingError as-is
       throw error
+    } catch is CancellationError {
+      // Cancellation must stay recognizable for callers
+      throw CancellationError()
     } catch {
       // Wrap other errors
       throw ProcessingError.platformError(
@@ -120,7 +129,7 @@ public struct DefaultCommandExecutor: CommandExecutorProtocol {
         executable: command,
         arguments: arguments,
         input: nil,
-        timeout: nil,
+        timeout: timeout,
         workingDirectory: workingDirectory
       )
       
@@ -133,6 +142,9 @@ public struct DefaultCommandExecutor: CommandExecutorProtocol {
     } catch let error as ProcessingError {
       // Re-throw ProcessingError as-is
       throw error
+    } catch is CancellationError {
+      // Cancellation must stay recognizable for callers
+      throw CancellationError()
     } catch {
       // Wrap other errors
       throw ProcessingError.platformError(

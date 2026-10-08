@@ -28,6 +28,16 @@ public struct NetworkError: M3U8FalconError {
     public let underlyingError: Error?
     public let message: String
     public let url: URL?
+    /// HTTP status code, when the error comes from an HTTP response
+    public var statusCode: Int? = nil
+    /// Server-requested delay before retrying (from `Retry-After`), in seconds
+    public var retryAfter: TimeInterval? = nil
+    
+    /// Whether this is an HTTP status that is worth retrying even though it is a 4xx:
+    /// 408 Request Timeout and 429 Too Many Requests.
+    public var isRetryableClientError: Bool {
+        code == 1005 && (statusCode == 408 || statusCode == 429)
+    }
     
     public var recoverySuggestion: String? {
         switch code {
@@ -92,7 +102,7 @@ public struct NetworkError: M3U8FalconError {
     /// 
     /// Note: If statusCode is not in the 5xx range, this will return an error
     /// with code 1006 (invalid response) instead of 1004 (server error).
-    public static func serverError(_ url: URL, statusCode: Int) -> NetworkError {
+    public static func serverError(_ url: URL, statusCode: Int, retryAfter: TimeInterval? = nil) -> NetworkError {
         let code = (statusCode >= 500 && statusCode < 600) ? 1004 : 1006
         let message = (statusCode >= 500 && statusCode < 600)
             ? "Server error \(statusCode) for \(url.absoluteString)"
@@ -101,17 +111,21 @@ public struct NetworkError: M3U8FalconError {
             code: code,
             underlyingError: nil,
             message: message,
-            url: url
+            url: url,
+            statusCode: statusCode,
+            retryAfter: retryAfter
         )
     }
     
     /// HTTP client error (4xx) for URL with status code
-    public static func clientError(_ url: URL, statusCode: Int) -> NetworkError {
+    public static func clientError(_ url: URL, statusCode: Int, retryAfter: TimeInterval? = nil) -> NetworkError {
         NetworkError(
             code: 1005,
             underlyingError: nil,
             message: "Client error \(statusCode) for \(url.absoluteString)",
-            url: url
+            url: url,
+            statusCode: statusCode,
+            retryAfter: retryAfter
         )
     }
     
@@ -146,15 +160,60 @@ public struct NetworkError: M3U8FalconError {
             throw invalidResponse(url)
         }
 
+        let retryAfter = parseRetryAfter(httpResponse.value(forHTTPHeaderField: "Retry-After"))
         switch httpResponse.statusCode {
         case 200...299:
             return
         case 400...499:
-            throw clientError(url, statusCode: httpResponse.statusCode)
+            throw clientError(url, statusCode: httpResponse.statusCode, retryAfter: retryAfter)
         case 500...599:
-            throw serverError(url, statusCode: httpResponse.statusCode)
+            throw serverError(url, statusCode: httpResponse.statusCode, retryAfter: retryAfter)
         default:
             throw invalidResponse(url)
         }
     }
-} 
+
+    /// Parses a `Retry-After` header value: either delay-seconds or an HTTP-date.
+    /// - Returns: The delay in seconds (never negative), or `nil` if absent/unparseable
+    static func parseRetryAfter(_ value: String?, now: Date = Date()) -> TimeInterval? {
+        guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else {
+            return nil
+        }
+        if let seconds = TimeInterval(value) {
+            return max(0, seconds)
+        }
+        guard let date = parseIMFFixdate(value) else { return nil }
+        return max(0, date.timeIntervalSince(now))
+    }
+
+    /// Parses an RFC 9110 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`).
+    ///
+    /// Implemented without `DateFormatter`/`Locale`: the format is fixed and
+    /// locale-independent, and first-time ICU locale initialization is not
+    /// thread-safe in some Linux Foundation releases.
+    static func parseIMFFixdate(_ value: String) -> Date? {
+        let parts = value.split(separator: " ")
+        guard parts.count == 6, parts[5] == "GMT" else { return nil }
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let time = parts[4].split(separator: ":")
+        guard let day = Int(parts[1]), (1...31).contains(day),
+              let monthIndex = months.firstIndex(of: String(parts[2])),
+              let year = Int(parts[3]), year >= 1970,
+              time.count == 3,
+              let hour = Int(time[0]), let minute = Int(time[1]), let second = Int(time[2]),
+              (0..<24).contains(hour), (0..<60).contains(minute), (0...60).contains(second) else {
+            return nil
+        }
+        // Days since 1970-01-01 (proleptic Gregorian), Howard Hinnant's days_from_civil
+        let month = monthIndex + 1
+        let y = month <= 2 ? year - 1 : year
+        let era = y / 400
+        let yearOfEra = y - era * 400
+        let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let days = era * 146_097 + dayOfEra - 719_468
+        let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+}

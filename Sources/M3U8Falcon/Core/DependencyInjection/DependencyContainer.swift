@@ -299,7 +299,9 @@ private extension DependencyContainer {
         registerSingleton(DIConfiguration.self) { configuration }
         registerSingleton(FileSystemServiceProtocol.self) { DefaultFileSystemService() }
         registerSingleton(PathProviderProtocol.self) { DefaultFileSystemService() }
-        registerSingleton(CommandExecutorProtocol.self) { DefaultCommandExecutor() }
+        registerSingleton(CommandExecutorProtocol.self) {
+            DefaultCommandExecutor(timeout: configuration.processTimeout)
+        }
     }
     
     func registerPlatformServices(with configuration: DIConfiguration) {

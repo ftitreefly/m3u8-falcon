@@ -268,6 +268,11 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             completedTasks += 1
             totalDownloadTime += taskInfo.metrics.downloadDuration
             totalProcessingTime += taskInfo.metrics.processingDuration
+        } catch where error is CancellationError || Task.isCancelled {
+            // URLSession reports cancellation as URLError(.cancelled); normalize it
+            taskInfo.status = TaskStatus.cancelled
+            tasks[taskId] = taskInfo
+            throw CancellationError()
         } catch {
             taskInfo.status = TaskStatus.failed(error)
             tasks[taskId] = taskInfo

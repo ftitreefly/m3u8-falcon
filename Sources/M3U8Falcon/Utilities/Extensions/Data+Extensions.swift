@@ -67,3 +67,30 @@ extension Data {
     }
 }
 
+// MARK: - Text Decoding
+
+extension Data {
+    /// Decodes downloaded text (playlists, HTML pages) as robustly as possible.
+    ///
+    /// 1. A UTF-8 BOM is skipped and strict UTF-8 is tried first (RFC 8216 mandates UTF-8).
+    /// 2. Content with a UTF-16 BOM is decoded as UTF-16.
+    /// 3. Otherwise the bytes are decoded as UTF-8 with invalid sequences replaced by
+    ///    U+FFFD. Tags, attributes and (ASCII) URIs stay intact; only text such as
+    ///    titles in legacy encodings (e.g. GBK) degrades.
+    ///
+    /// - Returns: The decoded text and whether replacement characters had to be used.
+    func decodedText() -> (text: String, isLossy: Bool) {
+        var bytes = self[...]
+        if bytes.starts(with: [0xEF, 0xBB, 0xBF]) {
+            bytes = bytes.dropFirst(3)
+        }
+        if let strict = String(data: Data(bytes), encoding: .utf8) {
+            return (strict, false)
+        }
+        if starts(with: [0xFF, 0xFE]) || starts(with: [0xFE, 0xFF]),
+           let utf16 = String(data: self, encoding: .utf16) {
+            return (utf16, false)
+        }
+        return (String(decoding: bytes, as: UTF8.self), true)
+    }
+}
