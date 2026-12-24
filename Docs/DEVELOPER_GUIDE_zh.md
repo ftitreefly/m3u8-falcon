@@ -24,18 +24,19 @@ M3U8Falcon/
 │   │   │   ├── Protocols/            # 协议定义
 │   │   │   └── Types/                # 类型定义
 │   │   ├── Services/
-│   │   │   ├── Default/              # 默认实现
+│   │   │   ├── Default/              # 默认实现与加密计划
 │   │   │   ├── Network/              # 网络层
+│   │   │   ├── Platform/             # Darwin 与 Linux 进程/流式适配
 │   │   │   └── Streaming/            # 流式支持
 │   │   ├── Utilities/
+│   │   │   ├── Crypto/               # 进程内 AES-128-CBC 解密
 │   │   │   ├── Errors/               # 错误类型
 │   │   │   ├── Extensions/           # Swift 扩展
 │   │   │   ├── Logging/              # 日志系统
+│   │   │   ├── Media/                # SegmentSanitizer 与 MediaSegmentLayout
 │   │   │   └── ResourceManagement/   # 资源清理
 │   │   └── M3U8Falcon.swift          # 公共 API
-│   └── M3U8FalconCLI/            # CLI 工具
-│       ├── Commands/              # CLI 命令
-│       └── Extractors/            # CLI 特定提取器
+│   └── M3U8FalconCLI/                # CLI 工具（DownloadCommand、ConsoleEventPrinter、Version）
 ├── Tests/                        # 测试套件
 └── Docs/                         # 文档
 ```
@@ -410,7 +411,7 @@ func download(from url: URL, timeout: TimeInterval) async throws -> Data
 - [Swift 并发](https://docs.swift.org/swift-book/LanguageGuide/Concurrency.html)
 - [Swift Package Manager](https://swift.org/package-manager/)
 - [项目概览](PROJECT_OVERVIEW_zh.md)
-- [API 参考](API_REFERENCE.md)
+- [更新日志](../CHANGELOG.md)
 
 ## 获取帮助
 

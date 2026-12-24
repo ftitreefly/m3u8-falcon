@@ -24,18 +24,19 @@ M3U8Falcon/
 │   │   │   ├── Protocols/            # Protocol definitions
 │   │   │   └── Types/                # Type definitions
 │   │   ├── Services/
-│   │   │   ├── Default/              # Default implementations
+│   │   │   ├── Default/              # Default implementations & encryption
 │   │   │   ├── Network/              # Network layer
+│   │   │   ├── Platform/             # Darwin & Linux process/streaming adapters
 │   │   │   └── Streaming/            # Streaming support
 │   │   ├── Utilities/
+│   │   │   ├── Crypto/               # In-process AES-128-CBC decryption
 │   │   │   ├── Errors/               # Error types
 │   │   │   ├── Extensions/           # Swift extensions
 │   │   │   ├── Logging/              # Logging system
+│   │   │   ├── Media/                # SegmentSanitizer & MediaSegmentLayout
 │   │   │   └── ResourceManagement/   # Resource cleanup
 │   │   └── M3U8Falcon.swift          # Public API
-│   └── M3U8FalconCLI/            # CLI tool
-│       ├── Commands/              # CLI commands
-│       └── Extractors/            # CLI-specific extractors
+│   └── M3U8FalconCLI/                # CLI tool (DownloadCommand, ConsoleEventPrinter, Version)
 ├── Tests/                        # Test suites
 └── Docs/                         # Documentation
 ```
@@ -410,7 +411,7 @@ func download(from url: URL, timeout: TimeInterval) async throws -> Data
 - [Swift Concurrency](https://docs.swift.org/swift-book/LanguageGuide/Concurrency.html)
 - [Swift Package Manager](https://swift.org/package-manager/)
 - [Project Overview](PROJECT_OVERVIEW.md)
-- [API Reference](API_REFERENCE.md)
+- [Changelog](../CHANGELOG.md)
 
 ## Getting Help
 

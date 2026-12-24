@@ -6,7 +6,7 @@ Get started with M3U8Falcon in 5 minutes!
 
 Before you begin, ensure you have:
 
-- **macOS 12.0 or later**
+- **macOS 12.0 or later** (or **Linux**)
 - **Swift 6.0 or later**
 - **FFmpeg** installed (required for video processing)
 
@@ -111,10 +111,6 @@ m3u8-falcon https://example.com/video.m3u8 -v
 
 # Pipeline mode and temporary files
 m3u8-falcon https://example.com/video.m3u8 --mode 2 --keep-temp
-
-# Extract M3U8 links from a web page
-m3u8-falcon extract "https://example.com/video-page"
-
 ```
 
 ## Common Use Cases
@@ -227,9 +223,9 @@ do {
 Now that you've got the basics working:
 
 1. **Read the [User Guide](USER_GUIDE.md)** for detailed usage instructions
-2. **Check the [API Reference](API_REFERENCE.md)** for complete API documentation
-3. **Explore [Library & CLI Usage](../README.md#-library)** for more capabilities
-4. **See [Developer Guide](DEVELOPER_GUIDE.md)** if you want to extend the library
+2. **Explore [Library & CLI Usage](../README.md#-library)** for more capabilities
+3. **See [Developer Guide](DEVELOPER_GUIDE.md)** if you want to extend the library
+4. **Review [Changelog](../CHANGELOG.md)** for what's new in `v1.4.0`
 
 ## Troubleshooting
 

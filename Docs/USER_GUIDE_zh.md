@@ -17,7 +17,7 @@
 
 ### 系统要求
 
-- macOS 12.0 或更高版本
+- macOS 12.0 或更高版本（或 Linux）
 - Swift 6.0 或更高版本
 - FFmpeg（用于视频处理）
 
@@ -132,14 +132,17 @@ m3u8-falcon ~/Downloads/local-playlist.m3u8 --name local-video
 ```
 
 **选项：**
-- `--name <name>`：输出视频的自定义文件名
-- `-q, --quality`：主播放列表清晰度，`highest`（默认）或 `lowest`
-- `-m, --mode`：流水线预设 `1`/`2`/`3`/`transcode`，或任意 `[1-3][a-d]` 组合
-- `--keep-temp`：下载结束后保留临时分片目录
-- `-H, --header`：为播放列表、分片和密钥附加 HTTP 头（可重复）
-- `--key <key>`：自定义 AES-128 解密密钥（十六进制字符串）
-- `--iv <iv>`：自定义初始化向量（十六进制字符串）
-- `-v, --verbose`：启用详细输出
+
+| 短选项 | 长选项 | 说明 |
+|--------|--------|------|
+| `-n` | `--name` | 输出视频的自定义文件名（`.mp4`） |
+| `-o` | `--output` | 输出目录（默认：下载文件夹） |
+| `-q` | `--quality` | 主播放列表清晰度：`highest`（默认）或 `lowest` |
+| `-m` | `--mode` | 流水线预设 `1`（`1a`）、`2`（`2b`）、`3`（`3c`）、`transcode`（`3d`），或任意 `[1-3][a-d]` 组合 |
+| — | `--keep-temp` | 保留临时工作目录（含 `master_file.m3u8`、`local_file.m3u8`、`local_file_reformatted.m3u8`、`decryption_key.key`、`file_list.txt` 及全部分片） |
+| `-H` | `--header` | 为播放列表、分片和密钥附加 HTTP 头（可重复） |
+| — | `--key`、`--iv` | 自定义 AES-128 解密密钥 / IV（32 位十六进制；对全部 `1a`–`3d` 模式均适用） |
+| `-v` | `--verbose` | 启用详细输出 |
 
 ### Extract 命令
 
@@ -259,12 +262,13 @@ for link in links {
 
 ```swift
 let config = DIConfiguration(
-    ffmpegPath: "/usr/local/bin/ffmpeg",      // FFmpeg 可执行文件路径
+    ffmpegPath: "/usr/local/bin/ffmpeg",      // FFmpeg 可执行文件路径（nil 时自动探测）
     maxConcurrentDownloads: 10,                // 最大并发下载数（1-20）
     downloadTimeout: 60,                       // 下载超时时间（秒）
-    key: nil,                                  // 默认解密密钥（可选）
-    iv: nil                                    // 默认 IV（可选）
-)
+    processTimeout: 3600,                      // 单次 FFmpeg 最大运行时间（秒，nil 表示不限）
+    retryAttempts: 3,                          // 临时性网络失败重试次数
+    logLevel: .info                            // 最低日志级别
+).addingHeaders(["Referer": "https://example.com/"])
 ```
 
 ### 环境变量
@@ -473,7 +477,7 @@ let url = URL(string: urlString)!  // 强制解包
 - [快速开始指南](QUICKSTART_zh.md) - 5 分钟快速上手
 - [项目概览](PROJECT_OVERVIEW_zh.md) - 架构和设计
 - [开发者指南](DEVELOPER_GUIDE_zh.md) - 扩展库
-- [API 参考](API_REFERENCE.md) - 完整 API 文档
+- [更新日志](../CHANGELOG.md) - 版本历史与 `v1.4.0` 发布说明
 
 ## 获取帮助
 

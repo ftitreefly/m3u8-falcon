@@ -22,13 +22,13 @@ M3U8 是一种基于文本的播放列表格式，用于 HTTP 直播流（HLS）
 
 - **Swift 6+ 就绪**：利用最新的 Swift 并发特性和现代模式
 - **依赖注入**：完整的 DI 架构，提高可测试性和模块化
-- **跨平台**：支持 macOS 12.0+，提供库和 CLI 两种接口
+- **跨平台**：支持 macOS 12.0+ 和 Linux，提供库和 CLI 两种接口
+- **正交可组合 `(1|2|3) × (a|b|c|d)` 管线**：下载策略（`1` 原文件名、`2` 按序号重命名、`3` 剥离 BMP/PNG/GIF 伪装头）与 FFmpeg 合成策略（`a` `.ts`/`.m4s` 自然排序、`b` 列表顺序无损拼接、`c` 增强容错混流+转码兜底、`d` 强制统一重编码）可自由组合
+- **主播放列表与 HLS 布局标签**：支持清晰度选择（`highest`/`lowest`）、独立 `#EXT-X-MEDIA` 音轨下载混流、`#EXT-X-MAP` 与 `#EXT-X-BYTERANGE`
+- **进程内 AES-128 解密**：支持密钥轮换、显式/序列号 IV、跨全部模式的自定义 `--key`/`--iv`，以及交给 FFmpeg 的 SAMPLE-AES
+- **任务句柄与结构化事件**：提供可取消的 `DownloadTaskHandle`（`startDownload`）与 `DownloadEvent` 事件流，库本身不打印到 stdout
 - **全面的错误处理**：详细的错误类型和上下文信息
-- **并发下载**：可配置的并发下载支持（最多 20 个并发任务）
-- **高级日志系统**：多级别日志，支持分类和彩色输出
-- **多源支持**：支持 Web URL 和本地 M3U8 文件
-- **视频处理**：FFmpeg 集成，用于视频片段合并
-- **加密支持**：内置加密 M3U8 流支持，可自定义密钥/IV 覆盖
+- **并发下载**：可配置的并发下载支持（最多 20 个并发任务），支持自动重试与 `Retry-After`
 - **可扩展架构**：基于协议的设计，便于第三方集成
 
 ## 架构概览
@@ -66,13 +66,14 @@ M3U8 是一种基于文本的播放列表格式，用于 HTTP 直播流（HLS）
   - 可配置的重试策略
   - 超时处理
 
-#### 5. 视频处理
-- **位置**：`Sources/M3U8Falcon/Services/Default/DefaultVideoProcessor.swift`
-- **目的**：使用 FFmpeg 合并视频片段
+#### 5. 视频处理与媒体工具
+- **位置**：`Sources/M3U8Falcon/Services/Default/DefaultVideoProcessor.swift`、`Sources/M3U8Falcon/Utilities/Media/`
+- **目的**：使用 FFmpeg 合并视频片段并处理 HLS 媒体布局
 - **特性**：
-  - 片段合并
-  - 加密处理
-  - 格式转换支持
+  - 正交 `DownloadMode`（`1|2|3` × `a|b|c|d`）合成与增强混流/转码兜底
+  - 伪装非 TS 图片头剥离（`SegmentSanitizer`）
+  - `#EXT-X-MAP` 与 `#EXT-X-BYTERANGE` 布局解析（`MediaSegmentLayout`）
+  - 独立音轨混流与 SAMPLE-AES 解密
 
 #### 6. 链接提取
 - **位置**：`Sources/M3U8Falcon/Services/Default/`
@@ -88,7 +89,6 @@ M3U8 是一种基于文本的播放列表格式，用于 HTTP 直播流（HLS）
 - **命令**：
   - `download`（默认）：下载 M3U8 视频；可省略子命令名（`m3u8-falcon <url>`）
   - `extract`：从网页提取 M3U8 链接
-  - `info`：显示工具信息
 
 ### 设计模式
 

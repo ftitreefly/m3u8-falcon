@@ -17,7 +17,7 @@ Complete guide to using M3U8Falcon for downloading and processing M3U8 videos.
 
 ### System Requirements
 
-- macOS 12.0 or later
+- macOS 12.0 or later (or Linux)
 - Swift 6.0 or later
 - FFmpeg (for video processing)
 
@@ -132,14 +132,17 @@ m3u8-falcon ~/Downloads/local-playlist.m3u8 --name local-video
 ```
 
 **Options:**
-- `--name <name>`: Custom filename for the output video
-- `-q, --quality`: Master-playlist variant, `highest` (default) or `lowest`
-- `-m, --mode`: Pipeline preset `1`/`2`/`3`/`transcode`, or any `[1-3][a-d]` combination
-- `--keep-temp`: Keep the temporary segment directory after the download
-- `-H, --header`: Extra HTTP header for playlists, segments and keys (repeatable)
-- `--key <key>`: Custom AES-128 decryption key (hex string)
-- `--iv <iv>`: Custom initialization vector (hex string)
-- `-v, --verbose`: Enable verbose output
+
+| Short | Long | Description |
+|-------|------|-------------|
+| `-n` | `--name` | Custom filename for the output video (`.mp4`) |
+| `-o` | `--output` | Output directory (default: Downloads) |
+| `-q` | `--quality` | Master-playlist variant: `highest` (default) or `lowest` |
+| `-m` | `--mode` | Pipeline preset `1` (`1a`), `2` (`2b`), `3` (`3c`), `transcode` (`3d`), or any `[1-3][a-d]` combination |
+| — | `--keep-temp` | Keep temporary segment directory (`master_file.m3u8`, `local_file.m3u8`, `local_file_reformatted.m3u8`, `decryption_key.key`, `file_list.txt`, segments) |
+| `-H` | `--header` | Extra HTTP header for playlists, segments and keys (repeatable) |
+| — | `--key`, `--iv` | Custom AES-128 decryption key / IV (32 hex digits; works across all modes `1a`–`3d`) |
+| `-v` | `--verbose` | Enable verbose output |
 
 ### Extract Command
 
@@ -259,12 +262,13 @@ for link in links {
 
 ```swift
 let config = DIConfiguration(
-    ffmpegPath: "/usr/local/bin/ffmpeg",      // FFmpeg executable path
+    ffmpegPath: "/usr/local/bin/ffmpeg",      // FFmpeg executable path (auto-detected when nil)
     maxConcurrentDownloads: 10,                // Max concurrent downloads (1-20)
     downloadTimeout: 60,                       // Download timeout in seconds
-    key: nil,                                  // Default decryption key (optional)
-    iv: nil                                    // Default IV (optional)
-)
+    processTimeout: 3600,                      // Max FFmpeg runtime in seconds (nil = unlimited)
+    retryAttempts: 3,                          // Retry attempts for transient failures
+    logLevel: .info                            // Minimum log level
+).addingHeaders(["Referer": "https://example.com/"])
 ```
 
 ### Environment Variables
@@ -473,7 +477,7 @@ let url = URL(string: urlString)!  // Force unwrap
 - [Quick Start Guide](QUICKSTART.md) - Get started in 5 minutes
 - [Project Overview](PROJECT_OVERVIEW.md) - Architecture and design
 - [Developer Guide](DEVELOPER_GUIDE.md) - Extending the library
-- [API Reference](API_REFERENCE.md) - Complete API documentation
+- [Changelog](../CHANGELOG.md) - Version history and `v1.4.0` release notes
 
 ## Getting Help
 

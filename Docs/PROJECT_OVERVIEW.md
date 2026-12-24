@@ -22,13 +22,13 @@ M3U8 is a text-based playlist format used for HTTP Live Streaming (HLS). It cont
 
 - **Swift 6+ Ready**: Leverages the latest Swift concurrency features and modern patterns
 - **Dependency Injection**: Full DI architecture for better testability and modularity
-- **Cross-Platform**: macOS 12.0+ support with both library and CLI interfaces
+- **Cross-Platform**: macOS 12.0+ and Linux support with both library and CLI interfaces
+- **Composable `(1|2|3) × (a|b|c|d)` Pipeline**: Freely combine download strategies (`1` original, `2` sequential, `3` disguised BMP/PNG/GIF header stripping) with FFmpeg combine strategies (`a` `.ts`/`.m4s` natural sort, `b` playlist-order copy, `c` smart remux + fallback, `d` forced H.264/AAC transcode)
+- **Master Playlists & HLS Layout Tags**: Variant selection (`highest`/`lowest`), separate `#EXT-X-MEDIA` audio download & muxing, `#EXT-X-MAP`, and `#EXT-X-BYTERANGE`
+- **In-Process AES-128 Decryption**: Key rotation, explicit/sequence IVs, custom `--key`/`--iv` across all modes, plus SAMPLE-AES via FFmpeg
+- **Task Handles & Structured Events**: Cancellable `DownloadTaskHandle` (`startDownload`) and `DownloadEvent` stream instead of printing to stdout
 - **Comprehensive Error Handling**: Detailed error types with context information
-- **Concurrent Downloads**: Configurable concurrent download support (up to 20 concurrent tasks)
-- **Advanced Logging System**: Multi-level logging with categories and colored output
-- **Multiple Sources**: Support for both web URLs and local M3U8 files
-- **Video Processing**: FFmpeg integration for video segment combination
-- **Encryption Support**: Built-in support for encrypted M3U8 streams with custom key/IV override
+- **Concurrent Downloads**: Configurable concurrent download support (up to 20 concurrent tasks) with retry and `Retry-After` handling
 - **Extensible Architecture**: Protocol-based design for easy third-party integrations
 
 ## Architecture Overview
@@ -66,13 +66,14 @@ M3U8 is a text-based playlist format used for HTTP Live Streaming (HLS). It cont
   - Configurable retry strategies
   - Timeout handling
 
-#### 5. Video Processing
-- **Location**: `Sources/M3U8Falcon/Services/Default/DefaultVideoProcessor.swift`
-- **Purpose**: Combines video segments using FFmpeg
+#### 5. Video Processing & Media Utilities
+- **Location**: `Sources/M3U8Falcon/Services/Default/DefaultVideoProcessor.swift`, `Sources/M3U8Falcon/Utilities/Media/`
+- **Purpose**: Combines video segments using FFmpeg and handles HLS media layouts
 - **Features**:
-  - Segment merging
-  - Encryption handling
-  - Format conversion support
+  - Composable `DownloadMode` (`1|2|3` × `a|b|c|d`) combining and remux/transcode fallback
+  - Disguised non-TS header stripping (`SegmentSanitizer`)
+  - `#EXT-X-MAP` and `#EXT-X-BYTERANGE` layout resolution (`MediaSegmentLayout`)
+  - Separate audio muxing and SAMPLE-AES decryption
 
 #### 6. Link Extraction
 - **Location**: `Sources/M3U8Falcon/Services/Default/`
@@ -88,7 +89,6 @@ M3U8 is a text-based playlist format used for HTTP Live Streaming (HLS). It cont
 - **Commands**:
   - `download` (default): Download M3U8 videos; subcommand name can be omitted (`m3u8-falcon <url>`)
   - `extract`: Extract M3U8 links from web pages
-  - `info`: Show tool information
 
 ### Design Patterns
 

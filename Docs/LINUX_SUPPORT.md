@@ -73,7 +73,7 @@ Add M3U8Falcon to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.2.0")
+    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.4.0")
 ]
 ```
 

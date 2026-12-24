@@ -88,7 +88,7 @@ M3U8Falcon supports both **macOS 12.0+** and **Linux** with platform-specific op
 
 For detailed Linux support information:
 - **[Linux Support Guide](LINUX_SUPPORT.md)** - Complete guide with architecture diagrams and troubleshooting
-- [Main README](../README.md#-linux-support) - Quick reference
+- [Main README](../README.md) - Quick reference
 
 ## 🔍 Finding Information
 

@@ -6,7 +6,7 @@
 
 在开始之前，请确保您已安装：
 
-- **macOS 12.0 或更高版本**
+- **macOS 12.0 或更高版本**（或 **Linux**）
 - **Swift 6.0 或更高版本**
 - **FFmpeg**（视频处理必需）
 
@@ -111,10 +111,6 @@ m3u8-falcon https://example.com/video.m3u8 -v
 
 # 指定流水线模式并保留临时文件
 m3u8-falcon https://example.com/video.m3u8 --mode 2 --keep-temp
-
-# 从网页提取 M3U8 链接
-m3u8-falcon extract "https://example.com/video-page"
-
 ```
 
 ## 常见使用场景
@@ -227,9 +223,9 @@ do {
 现在您已经掌握了基础知识：
 
 1. **阅读[用户指南](USER_GUIDE_zh.md)**了解详细使用说明
-2. **查看[API 参考](API_REFERENCE.md)**获取完整 API 文档
-3. **探索[库与命令行用法](../README_zh.md#-库的使用)**了解更多功能
-4. **查看[开发者指南](DEVELOPER_GUIDE_zh.md)**如果您想扩展库
+2. **探索[库与命令行用法](../README_zh.md#-库的使用)**了解更多功能
+3. **查看[开发者指南](DEVELOPER_GUIDE_zh.md)**如果您想扩展库
+4. **查看[更新日志](../CHANGELOG.md)**了解 `v1.4.0` 变更内容
 
 ## 故障排除
 
