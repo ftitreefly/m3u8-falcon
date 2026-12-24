@@ -116,6 +116,14 @@ public class EXTINF: BaseValueTag<Double>, MultilineTag, @unchecked Sendable {
             self.bitrate = nil
             self.uri = lines[1]
         }
+        let trimmedURI = self.uri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURI.isEmpty, !trimmedURI.hasPrefix("#") else {
+            throw ParsingError.invalidTag(
+                tagType.tag,
+                expected: "non-tag media segment URI line",
+                received: self.uri
+            )
+        }
         // remove comma and get optional title if exists
         var alteredText = lines[0]
         if let commaRange = lines[0].range(of: ",") {
@@ -224,12 +232,65 @@ public class EXT_X_STREAM_INF: BaseAttributedTag, MultilineTag, @unchecked Senda
                                           expected: "exactly 2 lines of data, 1 for tag and 1 for uri",
                                           received: "more/less than 2 lines of data")
         }
+        let trimmedURI = multiline[1].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedURI.isEmpty, !trimmedURI.hasPrefix("#") else {
+            throw ParsingError.invalidTag(
+                tagType.tag,
+                expected: "non-tag variant stream URI line",
+                received: multiline[1]
+            )
+        }
         self.uri = multiline[1]
         try super.init(text: multiline[0], tagType: tagType, extraParams: attributesExtraParams)
     }
     
     public static func linesCount(for text: String) -> Int {
         return 2
+    }
+}
+
+/// Represents `#EXT-X-BYTERANGE:<n>[@<o>]`.
+public class EXT_X_BYTERANGE: BaseTag, @unchecked Sendable {
+    override public class var tag: String { "#EXT-X-BYTERANGE:" }
+
+    public let length: Int
+    public let offset: Int?
+
+    public required init(text: String, tagType: any Tag.Type, extraParams: [String: Any]?) throws {
+        let baseTag = try BaseTag(text: text, tagType: tagType, extraParams: nil)
+        let value = baseTag.tagDataText.trimmingCharacters(in: .whitespaces)
+        let parts = value.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let length = Int(parts[0]), length > 0 else {
+            throw ParsingError.invalidTag(tagType.tag, expected: "positive length[@offset]", received: value)
+        }
+        self.length = length
+        if parts.count == 2 {
+            guard let offset = Int(parts[1]), offset >= 0 else {
+                throw ParsingError.invalidTag(tagType.tag, expected: "non-negative offset", received: String(parts[1]))
+            }
+            self.offset = offset
+        } else {
+            self.offset = nil
+        }
+        try super.init(text: text, tagType: tagType, extraParams: extraParams)
+    }
+}
+
+/// Represents `#EXT-X-MAP:URI="..."[,BYTERANGE="..."]`.
+public class EXT_X_MAP: BaseAttributedTag, @unchecked Sendable {
+    override public class var tag: String { "#EXT-X-MAP:" }
+
+    public var uri: String { attributes["URI"] ?? "" }
+    public var byteRange: String? { attributes["BYTERANGE"] }
+
+    public required init(text: String, tagType: any Tag.Type, extraParams: [String: Any]?) throws {
+        let attributesExtraParams: [String: Any] = [
+            TagParamsKeys.attributesCount: 1,
+            TagParamsKeys.attributesSeperator: ",",
+            TagParamsKeys.attributesExtrasToRemove: ["\""],
+            TagParamsKeys.attributesKeys: ["URI"]
+        ]
+        try super.init(text: text, tagType: tagType, extraParams: attributesExtraParams)
     }
 }
 

@@ -81,4 +81,10 @@ public extension MasterPlaylist {
             $0.mediaType == .audio && $0.groupId == group && !$0.uri.isEmpty
         }
     }
+
+    /// Default (or first) separate audio rendition that should be downloaded with `variant`.
+    func preferredAudioRendition(for variant: EXT_X_STREAM_INF) -> EXT_X_MEDIA? {
+        let renditions = separateAudioRenditions(for: variant)
+        return renditions.first { $0.attributes["DEFAULT"]?.uppercased() == "YES" } ?? renditions.first
+    }
 }

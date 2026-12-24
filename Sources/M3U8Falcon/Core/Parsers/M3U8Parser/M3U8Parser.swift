@@ -374,6 +374,8 @@ public class M3U8Parser {
               mediaPlaylistTagsBuilder.mediaSegments.append(extinf)
             } else if let keyTag = tag as? EXT_X_KEY {
               mediaPlaylistTagsBuilder.keySegments.append(keyTag)
+            } else if tag is EXT_X_MAP || tag is EXT_X_BYTERANGE {
+              // Applied per segment when resolving downloads; kept so the parser accepts the tags.
             } else if let targetDuration = tag as? EXT_X_TARGETDURATION {
               mediaPlaylistTagsBuilder.targetDurationTag = targetDuration
             } else if let allowCache = tag as? EXT_X_ALLOW_CACHE {

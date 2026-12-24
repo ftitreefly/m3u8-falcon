@@ -15,7 +15,10 @@ import Foundation
 public enum Constants {
     /// File name constants used in M3U8 processing
     public enum FileNames {
-        /// Local M3U8 playlist file name
+        /// Original master M3U8 playlist file name (saved when source is a master playlist)
+        public static let masterM3U8 = "master_file.m3u8"
+
+        /// Local M3U8 playlist file name (original media playlist)
         public static let localM3U8 = "local_file.m3u8"
 
         /// Reformatted local M3U8 playlist file name

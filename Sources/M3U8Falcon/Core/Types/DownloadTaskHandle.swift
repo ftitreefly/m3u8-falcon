@@ -110,6 +110,8 @@ extension TaskRequest {
             verbose: verbose,
             decryptionStrategy: decryptionStrategy,
             quality: quality,
+            mode: mode,
+            keepTempFiles: keepTempFiles,
             eventHandler: handler
         )
     }

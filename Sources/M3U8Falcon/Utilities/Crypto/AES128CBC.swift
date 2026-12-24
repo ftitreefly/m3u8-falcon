@@ -12,6 +12,8 @@ import Foundation
 import CommonCrypto
 #endif
 
+// swiftlint:disable identifier_name function_parameter_count
+
 /// AES-128 in CBC mode, decryption only.
 enum AES128CBC {
     /// Decrypts `data`.
@@ -252,3 +254,5 @@ final class PortableAES128 {
         }
     }
 }
+
+// swiftlint:enable identifier_name function_parameter_count

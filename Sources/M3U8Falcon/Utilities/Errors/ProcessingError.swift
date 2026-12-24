@@ -43,12 +43,18 @@ public struct ProcessingError: M3U8FalconError {
     public var recoverySuggestion: String? {
         switch code {
         case 4001: return "Check if required tools are installed and accessible in PATH."
-        case 4002: return "Verify FFmpeg is installed and supports the required codecs."
+        case 4002:
+            if message.lowercased().contains("disguised header")
+                || message.lowercased().contains("download strategy")
+                || message.lowercased().contains("collide") {
+                return message + " Retry with --mode 2 or --mode 3 so each segment is saved under a unique local name."
+            }
+            return "Verify FFmpeg is installed and supports the required codecs."
         case 4003: return "Ensure the source files are not corrupted."
         case 4004: return "Check if the process was interrupted and retry."
         case 4005: return "Pass the URL of a media playlist (one that lists segments) instead."
         case 4007: return "The downloaded content is empty."
-        case 4008: return "No valid segments were found."
+        case 4008: return "No valid segments were found. If segment URLs lack a .ts extension or sequence numbers, retry with --mode 2b (--mode sequential), --mode 1b, or --mode 3c (--mode 3)."
         case 4009: return "FFmpeg command was not found."
         case 4010: return "The task was not found."
         case 4011: return "No M3U8 links were found in the content."
@@ -56,7 +62,17 @@ public struct ProcessingError: M3U8FalconError {
         case 4013: return "The maximum retry attempts were exceeded."
         case 4014: return "The KEY or IV hex string is invalid."
         case 4015: return "The process execution exceeded the timeout limit. Try increasing the timeout or check system resources."
-        case 4016: return "Check the command arguments and ensure the executable exists and is accessible."
+        case 4016:
+            let lower = message.lowercased()
+            if lower.contains("codec not currently supported in container")
+                || lower.contains("could not write header")
+                || lower.contains("video: bmp")
+                || lower.contains("video: png")
+                || lower.contains("video: gif")
+                || lower.contains("video: webp") {
+                return "Segments appear to contain disguised image headers or incompatible stream metadata. Retry with --mode 3 (or mode: .smart)."
+            }
+            return "Check the command arguments and ensure the executable exists and is accessible."
         case 4017: return "Verify the command path and ensure it is executable."
         case 4018: return "Check system resources and permissions."
         case 4019: return "The master playlist does not list any usable variant stream; check the URL."
@@ -98,6 +114,15 @@ public struct ProcessingError: M3U8FalconError {
             underlyingError: nil,
             message: "Video conversion failed",
             operation: reason
+        )
+    }
+
+    public static func pipelineModeMismatch(_ details: String) -> ProcessingError {
+        ProcessingError(
+            code: 4002,
+            underlyingError: nil,
+            message: details,
+            operation: "pipeline validation"
         )
     }
     

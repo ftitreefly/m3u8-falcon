@@ -71,6 +71,8 @@ public enum PlaylistType: Sendable {
                 EXT_X_ALLOW_CACHE.self,
                 EXTINF.self,
                 EXT_X_KEY.self,
+                EXT_X_MAP.self,
+                EXT_X_BYTERANGE.self,
                 EXT_X_ENDLIST.self,
             ]
         }

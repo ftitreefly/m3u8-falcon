@@ -88,6 +88,121 @@ public enum DownloadQuality: String, CaseIterable, Sendable {
   case custom
 }
 
+// MARK: - Download & Combine Pipeline Modes
+
+/// Controls how media segments are named on disk and whether disguised prefixes are stripped (`1`, `2`, `3`).
+public enum SegmentDownloadStrategy: Int, CaseIterable, Sendable, Equatable, Hashable {
+  /// `1`: Keep the original remote filename (`url.lastPathComponent`) without modifying segment bytes.
+  case original = 1
+  /// `2`: Rename segments sequentially by playlist index (`segment_000000.ts`, ...), normalizing missing or non-media extensions to `.ts`.
+  case sequential = 2
+  /// `3`: Sequential index naming (`2`) plus automatic stripping of disguised image/padding headers (BMP/PNG/GIF/JPEG/WebP) ahead of MPEG-TS packets.
+  case sanitized = 3
+}
+
+/// Controls how downloaded segments are ordered and muxed/encoded by FFmpeg (`a`, `b`, `c`, `d`).
+public enum SegmentCombineStrategy: String, CaseIterable, Sendable, Equatable, Hashable {
+  /// `a`: Scan `.ts` files in the working directory, sort by natural filename order, and run standard lossless `-c copy`.
+  case natural = "a"
+  /// `b`: Combine strictly in M3U8 playlist order (regardless of file extension) using standard lossless `-c copy`.
+  case playlist = "b"
+  /// `c`: Combine in playlist order using enhanced FFmpeg remux flags (timestamp/corrupt-packet tolerance, `timed_id3`/data track filtering) with automatic H.264/AAC transcode fallback.
+  case smart = "c"
+  /// `d`: Combine in playlist order and force unified H.264/AAC re-encoding (ideal for ad-stitched or multi-resolution streams).
+  case transcode = "d"
+}
+
+/// Composable `(download 1|2|3) + (combine a|b|c|d)` pipeline mode.
+///
+/// Supports both shorthand presets (`.default` = `1a`, `.sequential` = `2b`, `.smart` = `3c`, `.transcode` = `3d`)
+/// and arbitrary combinations such as `DownloadMode(download: .original, combine: .playlist)` (`1b`),
+/// `DownloadMode(download: .sequential, combine: .smart)` (`2c`), or `DownloadMode(download: .sanitized, combine: .playlist)` (`3b`).
+public struct DownloadMode: Sendable, Equatable, Hashable, CustomStringConvertible {
+  /// How segments are named and sanitized during download (`1`, `2`, `3`).
+  public var download: SegmentDownloadStrategy
+
+  /// How segments are ordered and combined by FFmpeg (`a`, `b`, `c`, `d`).
+  public var combine: SegmentCombineStrategy
+
+  /// Creates a custom download + combine pipeline combination.
+  public init(download: SegmentDownloadStrategy, combine: SegmentCombineStrategy) {
+    self.download = download
+    self.combine = combine
+  }
+
+  /// Parses a preset name (`default`, `sequential`, `smart`, `transcode`), shorthand digit (`1`, `2`, `3`),
+  /// or explicit two-part combination code (`1a`..`3d`, `2+c`, `3-b`, case-insensitive).
+  public init?(code: String) {
+    let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    switch trimmed {
+    case "1", "default":
+      self = .default
+      return
+    case "2", "sequential":
+      self = .sequential
+      return
+    case "3", "smart", "enhanced":
+      self = .smart
+      return
+    case "transcode":
+      self = .transcode
+      return
+    default:
+      break
+    }
+
+    let compact: String
+    if trimmed.count == 3,
+       let first = trimmed.first,
+       let mid = trimmed.dropFirst().first,
+       let last = trimmed.last,
+       mid == "+" || mid == "-" {
+      compact = "\(first)\(last)"
+    } else {
+      compact = trimmed
+    }
+
+    guard compact.count == 2,
+          let firstChar = compact.first,
+          let lastChar = compact.last,
+          let downloadRaw = Int(String(firstChar)),
+          let downloadStrategy = SegmentDownloadStrategy(rawValue: downloadRaw),
+          let combineStrategy = SegmentCombineStrategy(rawValue: String(lastChar)) else {
+      return nil
+    }
+    self.init(download: downloadStrategy, combine: combineStrategy)
+  }
+
+  /// Two-character combination code (`"1a"` ... `"3d"`).
+  public var code: String { "\(download.rawValue)\(combine.rawValue)" }
+
+  /// String representation matching `code` for logging and serialization compatibility.
+  public var rawValue: String { code }
+
+  public var description: String { code }
+
+  /// Preset `1a`: Original remote filename (`1`) + `.ts` natural filename sort lossless copy (`a`).
+  public static let `default` = DownloadMode(download: .original, combine: .natural)
+
+  /// Preset `2b`: Sequential index naming (`2`) + M3U8 playlist-order lossless copy (`b`).
+  public static let sequential = DownloadMode(download: .sequential, combine: .playlist)
+
+  /// Preset `3c`: Sequential sanitized download (`3`) + enhanced FFmpeg remux & transcode fallback (`c`).
+  public static let smart = DownloadMode(download: .sanitized, combine: .smart)
+
+  /// Preset `3d`: Sequential sanitized download (`3`) + forced H.264/AAC re-encoding (`d`).
+  public static let transcode = DownloadMode(download: .sanitized, combine: .transcode)
+
+  /// All 12 valid `(1|2|3) × (a|b|c|d)` combinations in order.
+  public static var allCombinations: [DownloadMode] {
+    SegmentDownloadStrategy.allCases.flatMap { downloadStrategy in
+      SegmentCombineStrategy.allCases.map { combineStrategy in
+        DownloadMode(download: downloadStrategy, combine: combineStrategy)
+      }
+    }
+  }
+}
+
 // MARK: - Download State
 
 /// Represents the state of a download task

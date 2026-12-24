@@ -207,9 +207,9 @@ public struct NetworkError: M3U8FalconError {
         }
         // Days since 1970-01-01 (proleptic Gregorian), Howard Hinnant's days_from_civil
         let month = monthIndex + 1
-        let y = month <= 2 ? year - 1 : year
-        let era = y / 400
-        let yearOfEra = y - era * 400
+        let adjustedYear = month <= 2 ? year - 1 : year
+        let era = adjustedYear / 400
+        let yearOfEra = adjustedYear - era * 400
         let dayOfYear = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
         let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
         let days = era * 146_097 + dayOfEra - 719_468

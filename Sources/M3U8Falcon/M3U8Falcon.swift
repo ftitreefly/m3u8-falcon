@@ -83,6 +83,9 @@ public struct M3U8Falcon {
     ///     Note: This controls operation-specific output only. For Logger verbosity, use `DIConfiguration.logLevel` in `initialize()`.
     ///   - quality: Which variant to download when `url` is a master playlist (default: `.highest`).
     ///     Ignored for media playlists.
+    ///   - mode: Segment download naming and combination mode (default: `.default`).
+    ///     Use `.sequential` for playlists whose segments lack `.ts` extensions or sequence numbers.
+    ///   - keepTempFiles: Whether to retain the temporary working directory after completion or failure (default: `false`).
     ///   - onEvent: Receives progress, warnings and the final result (see `DownloadEvent`).
     ///     The library does not print anything itself; pass a handler to present progress.
     /// - Precondition: `initialize()` must be called before calling this method.
@@ -143,6 +146,8 @@ public struct M3U8Falcon {
         strategy: DecryptionStrategy? = nil,
         verbose: Bool = false,
         quality: DownloadQuality = .highest,
+        mode: DownloadMode = .default,
+        keepTempFiles: Bool = false,
         onEvent: DownloadEventHandler? = nil
     ) async throws {
         guard await GlobalDependencies.shared.isConfigured() else {
@@ -166,6 +171,8 @@ public struct M3U8Falcon {
             verbose: verbose,
             decryptionStrategy: decryptionStrategy,
             quality: quality,
+            mode: mode,
+            keepTempFiles: keepTempFiles,
             eventHandler: onEvent
         )
 
@@ -197,6 +204,8 @@ public struct M3U8Falcon {
         name: String? = nil,
         strategy: DecryptionStrategy? = nil,
         quality: DownloadQuality = .highest,
+        mode: DownloadMode = .default,
+        keepTempFiles: Bool = false,
         onEvent: DownloadEventHandler? = nil
     ) async throws -> DownloadTaskHandle {
         guard await GlobalDependencies.shared.isConfigured() else {
@@ -211,6 +220,8 @@ public struct M3U8Falcon {
             method: method,
             decryptionStrategy: strategy ?? .normal,
             quality: quality,
+            mode: mode,
+            keepTempFiles: keepTempFiles,
             eventHandler: onEvent
         )
         let taskManager = try await GlobalDependencies.shared.resolve(TaskManagerProtocol.self)

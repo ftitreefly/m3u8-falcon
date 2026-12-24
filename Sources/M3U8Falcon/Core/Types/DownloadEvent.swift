@@ -64,6 +64,8 @@ public struct DownloadSummary: Sendable, Equatable {
     public let downloadDuration: TimeInterval
     /// Time spent combining/decrypting segments
     public let combineDuration: TimeInterval
+    /// Retained temporary working directory when `keepTempFiles` (`--keep-temp`) is enabled; `nil` when cleaned up
+    public let tempDirectoryURL: URL?
     /// End-to-end duration
     public var totalDuration: TimeInterval { downloadDuration + combineDuration }
 
@@ -73,7 +75,8 @@ public struct DownloadSummary: Sendable, Equatable {
         totalBytes: Int64,
         segmentCount: Int,
         downloadDuration: TimeInterval,
-        combineDuration: TimeInterval
+        combineDuration: TimeInterval,
+        tempDirectoryURL: URL? = nil
     ) {
         self.outputURL = outputURL
         self.renamedBecauseExisting = renamedBecauseExisting
@@ -81,6 +84,7 @@ public struct DownloadSummary: Sendable, Equatable {
         self.segmentCount = segmentCount
         self.downloadDuration = downloadDuration
         self.combineDuration = combineDuration
+        self.tempDirectoryURL = tempDirectoryURL
     }
 }
 

@@ -43,6 +43,12 @@ public struct TaskInfo: Sendable {
     /// Variant to pick when the URL is a master playlist
     let quality: DownloadQuality
     
+    /// Segment download naming and combination mode
+    let mode: DownloadMode
+    
+    /// Whether to keep the temporary segment directory on disk
+    let keepTempFiles: Bool
+    
     /// Receives events for this task (progress, warnings, result)
     let eventHandler: DownloadEventHandler?
     
@@ -345,6 +351,8 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             method: request.method,
             decryptionStrategy: request.decryptionStrategy,
             quality: request.quality,
+            mode: request.mode,
+            keepTempFiles: request.keepTempFiles,
             eventHandler: eventHandler,
             status: TaskStatus.pending,
             startTime: Date(),
@@ -449,15 +457,25 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         async throws -> DownloadSummary
     {
         let workDir = try fileSystem.createTemporaryDirectory(taskInfo.url.absoluteString)
+        let keepTempFiles = taskInfo.keepTempFiles
+        let eventHandler = taskInfo.eventHandler
+        var taskSucceeded = false
         logger.debug("Creating temporary directory: \(workDir.path)", category: .fileSystem)
         defer {
-            do {
-                try fileSystem.removeItem(at: workDir)
-                logger.debug("Cleaned up temporary directory: \(workDir.path)", category: .fileSystem)
-            } catch {
-                logger.warning(
-                    "Failed to clean up temporary directory \(workDir.path): \(error.localizedDescription)",
-                    category: .fileSystem)
+            if keepTempFiles {
+                logger.info("Temporary directory retained: \(workDir.path)", category: .fileSystem)
+                if !taskSucceeded {
+                    emit(.warning("Temporary files kept at \(workDir.path)"), to: eventHandler)
+                }
+            } else {
+                do {
+                    try fileSystem.removeItem(at: workDir)
+                    logger.debug("Cleaned up temporary directory: \(workDir.path)", category: .fileSystem)
+                } catch {
+                    logger.warning(
+                        "Failed to clean up temporary directory \(workDir.path): \(error.localizedDescription)",
+                        category: .fileSystem)
+                }
             }
         }
         
@@ -469,12 +487,24 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             throw ProcessingError.emptyContent()
         }
         
-        // Step 1b: Master playlist → pick a variant and continue with its media playlist
+        // Step 1b: Master playlist → save master_file.m3u8, pick a variant and continue with its media playlist
+        var separateAudioURL: URL?
         if M3U8Parser.detectPlaylistType(content) == .master {
-            (content, effectiveBaseUrl) = try await resolveMasterPlaylist(
+            let masterM3U8File = workDir.appendingPathComponent(Constants.FileNames.masterM3U8)
+            try content.write(to: masterM3U8File, atomically: true, encoding: .utf8)
+            logger.debug("Master M3U8 content saved to \(masterM3U8File.path)", category: .fileSystem)
+            let resolved = try await resolveMasterPlaylist(
                 content, baseURL: effectiveBaseUrl, quality: taskInfo.quality,
                 eventHandler: taskInfo.eventHandler)
+            content = resolved.content
+            effectiveBaseUrl = resolved.baseURL
+            separateAudioURL = resolved.audioURL
         }
+        
+        // Always persist original media playlist as local_file.m3u8 in the working directory
+        let originalM3U8File = workDir.appendingPathComponent(Constants.FileNames.localM3U8)
+        try content.write(to: originalM3U8File, atomically: true, encoding: .utf8)
+        logger.debug("Original M3U8 content saved to \(originalM3U8File.path)", category: .fileSystem)
         
         // Step 2: Parse playlist
         let parseResult = try parser.parseContent(content, baseURL: effectiveBaseUrl, type: .media)
@@ -486,31 +516,61 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         
         switch parseResult {
         case .media(let mediaPlaylist):
-            var segments = try Self.resolveSegments(of: mediaPlaylist)
+            var segments = try Self.resolveSegments(
+                of: mediaPlaylist, content: content, mode: taskInfo.mode)
+            if taskInfo.mode.download == .original {
+                let uniqueNames = Set(segments.map(\.localName))
+                if uniqueNames.count < segments.count {
+                    throw ProcessingError.pipelineModeMismatch(
+                        "Playlist contains \(segments.count) segments that collide into \(uniqueNames.count) local filename(s) under download strategy 1; use download strategy 2 or 3 (e.g. --mode 2\(taskInfo.mode.combine.rawValue) or --mode 3\(taskInfo.mode.combine.rawValue))."
+                    )
+                }
+            }
             let plan = try EncryptionPlan.make(
                 content: content, baseURL: mediaPlaylist.baseUrl, strategy: taskInfo.decryptionStrategy)
             guard plan.segments.count == segments.count else {
                 throw ProcessingError.noValidSegments()
             }
+            // Always write local_file_reformatted.m3u8 (with local segment names) and any custom decryption_key.key
+            try writeReformattedLocalPlaylist(
+                content, segments: segments, baseURL: mediaPlaylist.baseUrl, in: workDir)
+            try processUpdateCustomKeyAndIV(mediaPlaylist, taskInfo: taskInfo, in: workDir)
             if plan.requiresFFmpegDecryption {
-                // SAMPLE-AES: FFmpeg decrypts while combining, from a local playlist
+                // SAMPLE-AES: FFmpeg decrypts while combining, from the reformatted local playlist
                 logger.debug("Playlist uses SAMPLE-AES; FFmpeg will decrypt", category: .processing)
-                try writeLocalPlaylist(
-                    content, segments: segments, baseURL: mediaPlaylist.baseUrl, in: workDir)
-                try processUpdateCustomKeyAndIV(mediaPlaylist, taskInfo: taskInfo, in: workDir)
             } else {
                 // AES-128: segments are decrypted in-process right after download
                 for index in segments.indices {
                     segments[index].encryption = plan.segments[index]
+                    segments[index].initializationEncryption = plan.initializations[index]
                 }
             }
             try await processMediaPlaylistOptimized(
                 mediaPlaylist, segments: segments, taskInfo: &taskInfo, in: workDir,
-                ffmpegDecrypts: plan.requiresFFmpegDecryption, verbose: verbose)
+                ffmpegDecrypts: plan.requiresFFmpegDecryption,
+                ffmpegKeys: plan.ffmpegKeys,
+                outputFileName: getOutputFileName(from: taskInfo.url, customName: nil),
+                verbose: verbose)
         case .master:
             throw ProcessingError.masterPlaylistsNotSupported()
         case .cancelled:
             throw ProcessingError.operationCancelled("parsing")
+        }
+
+        if let separateAudioURL {
+            let videoSegmentCount = taskInfo.metrics.segmentCount
+            let videoBytes = taskInfo.metrics.totalBytes
+            let videoCombineDuration = taskInfo.metrics.combineDuration
+            try await downloadAndMuxSeparateAudio(
+                audioPlaylistURL: separateAudioURL,
+                videoOutput: workDir.appendingPathComponent(
+                    getOutputFileName(from: taskInfo.url, customName: nil)),
+                taskInfo: &taskInfo,
+                workDir: workDir
+            )
+            taskInfo.metrics.segmentCount += videoSegmentCount
+            taskInfo.metrics.totalBytes += videoBytes
+            taskInfo.metrics.combineDuration += videoCombineDuration
         }
         
         taskInfo.metrics.processingDuration = Date().timeIntervalSince(processingStartTime)
@@ -530,8 +590,10 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             totalBytes: metrics.totalBytes,
             segmentCount: metrics.segmentCount,
             downloadDuration: metrics.downloadDuration + segmentDownload,
-            combineDuration: metrics.combineDuration
+            combineDuration: metrics.combineDuration,
+            tempDirectoryURL: keepTempFiles ? workDir : nil
         )
+        taskSucceeded = true
         emit(.completed(summary), to: taskInfo.eventHandler)
         return summary
     }
@@ -568,7 +630,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     ///   `ProcessingError.masterPlaylistsNotSupported` if the variant is itself a master playlist
     private func resolveMasterPlaylist(
         _ content: String, baseURL: URL, quality: DownloadQuality, eventHandler: DownloadEventHandler?
-    ) async throws -> (String, URL) {
+    ) async throws -> (content: String, baseURL: URL, audioURL: URL?) {
         guard case .master(let master) = try parser.parseContent(content, baseURL: baseURL, type: .master),
               let variant = master.preferredVariant(for: quality),
               let variantURL = master.url(for: variant) else {
@@ -585,11 +647,15 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             quality: quality,
             availableVariants: master.tags.streamTags.count
         )), to: eventHandler)
-        if !master.separateAudioRenditions(for: variant).isEmpty {
-            let message = "The selected variant uses a separate audio rendition (AUDIO=\"\(variant.audio ?? "")\"); "
-                + "separate audio tracks are not downloaded yet, so the output may have no sound."
-            logger.warning(message, category: .parsing)
-            emit(.warning(message), to: eventHandler)
+        var audioURL: URL?
+        if let rendition = master.preferredAudioRendition(for: variant) {
+            audioURL = Self.resolveURI(rendition.uri, relativeTo: master.baseUrl ?? baseURL)
+            if audioURL == nil {
+                let message = "The selected variant uses a separate audio rendition (AUDIO=\"\(variant.audio ?? "")\") "
+                    + "whose URI could not be resolved; the output may have no sound."
+                logger.warning(message, category: .parsing)
+                emit(.warning(message), to: eventHandler)
+            }
         }
         
         let variantContent: String
@@ -604,7 +670,7 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         guard M3U8Parser.detectPlaylistType(variantContent) == .media else {
             throw ProcessingError.masterPlaylistsNotSupported()
         }
-        return (variantContent, variantURL.deletingLastPathComponent())
+        return (variantContent, variantURL.deletingLastPathComponent(), audioURL)
     }
     
     // MARK: - Segment Resolution & Local Playlist
@@ -616,36 +682,79 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         /// File name used inside the task's working directory (index-based, collision-free)
         let localName: String
         /// AES-128 encryption of this segment, decrypted in-process after download
-        var encryption: SegmentEncryption? = nil
+        var encryption: SegmentEncryption?
+        /// AES-128 encryption active at this segment's `#EXT-X-MAP` tag, if any
+        var initializationEncryption: SegmentEncryption?
+        /// Optional `#EXT-X-BYTERANGE` of this segment
+        var byteRange: MediaByteRange?
+        /// Local file name of the `#EXT-X-MAP` initialization section, if any
+        var initializationLocalName: String?
+        /// Remote URL of the initialization section
+        var initializationURL: URL?
+        /// Optional byte range of the initialization section
+        var initializationByteRange: MediaByteRange?
     }
     
-    /// Resolves every media segment to an absolute URL and a unique local file name.
+    /// Resolves every media segment to an absolute URL and a local file name according to `mode`.
     /// 
-    /// Local names are derived from the segment's position (`segment_000000.ts`, ...),
-    /// never from the remote path, so segments that share a file name
-    /// (e.g. `video.ts?part=1`, `video.ts?part=2`) cannot overwrite each other, and
-    /// remote names such as `..` cannot escape the working directory.
+    /// - In `.default` mode (Scheme 1), segments keep their remote filename (`url.lastPathComponent`).
+    /// - In `.sequential` mode (Scheme 2), local names are derived from the segment's playlist
+    ///   position (`segment_000000.ts`, ...), normalizing missing or non-media extensions to `.ts`.
     /// 
     /// - Throws: `ProcessingError.noValidSegments` if the playlist has no segments,
     ///   `ProcessingError.invalidURL` if any segment URI cannot be resolved
     ///   (instead of silently dropping it and producing an incomplete video).
-    static func resolveSegments(of playlist: MediaPlaylist) throws -> [ResolvedSegment] {
+    static func resolveSegments(
+        of playlist: MediaPlaylist, content: String? = nil, mode: DownloadMode = .default
+    ) throws -> [ResolvedSegment] {
         let mediaSegments = playlist.tags.mediaSegments
         guard !mediaSegments.isEmpty else {
             throw ProcessingError.noValidSegments()
         }
+        let layout = content.map(MediaSegmentLayout.parse) ?? []
+        var mapNames: [String: String] = [:]
+        var nextMapIndex = 0
         return try mediaSegments.enumerated().map { index, segment in
             guard let url = resolveURI(segment.uri, relativeTo: playlist.baseUrl) else {
                 throw ProcessingError.invalidURL(segment.uri)
             }
-            return ResolvedSegment(url: url, localName: localSegmentName(index: index, for: url))
+            let localName: String
+            switch mode.download {
+            case .original:
+                localName = originalSegmentName(index: index, for: url)
+            case .sequential, .sanitized:
+                localName = localSegmentName(index: index, for: url)
+            }
+            var resolved = ResolvedSegment(url: url, localName: localName)
+            if index < layout.count {
+                resolved.byteRange = layout[index].byteRange
+                if let initialization = layout[index].initialization {
+                    guard let mapURL = resolveURI(initialization.uri, relativeTo: playlist.baseUrl) else {
+                        throw ProcessingError.invalidURL(initialization.uri)
+                    }
+                    let mapKey = mapURL.absoluteString + "|" + (initialization.byteRange.map { "\($0.offset ?? -1):\($0.length)" } ?? "")
+                    let mapName: String
+                    if let existing = mapNames[mapKey] {
+                        mapName = existing
+                    } else {
+                        let ext = mapURL.pathExtension.isEmpty ? "mp4" : mapURL.pathExtension
+                        mapName = String(format: "init_%06d.%@", nextMapIndex, ext)
+                        nextMapIndex += 1
+                        mapNames[mapKey] = mapName
+                    }
+                    resolved.initializationLocalName = mapName
+                    resolved.initializationURL = mapURL
+                    resolved.initializationByteRange = initialization.byteRange
+                }
+            }
+            return resolved
         }
     }
     
     /// Resolves a (possibly relative, possibly unescaped) URI against a base URL.
     static func resolveURI(_ uri: String, relativeTo baseURL: URL?) -> URL? {
         let trimmed = uri.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("#") else { return nil }
         let candidate = URL(string: trimmed, relativeTo: baseURL)
             ?? trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed)
                 .flatMap { URL(string: $0, relativeTo: baseURL) }
@@ -655,53 +764,133 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         return resolved
     }
     
-    /// Builds an index-based local file name, keeping a sane extension from the remote URL.
-    static func localSegmentName(index: Int, for url: URL) -> String {
-        let ext = url.pathExtension.lowercased()
-        let isSafeExtension = !ext.isEmpty && ext.count <= 5 && ext.allSatisfy { $0.isLetter || $0.isNumber }
-        return String(format: "segment_%06d.%@", index, isSafeExtension ? ext : "ts")
+    /// Preserves the original remote filename (`url.lastPathComponent`) for `.default` mode,
+    /// falling back to an index-based `.ts` name only if the URL has no safe basename.
+    static func originalSegmentName(index: Int, for url: URL) -> String {
+        let name = url.lastPathComponent
+        guard !name.isEmpty, name != "/", name != ".", name != "..",
+              !name.contains("/"), !name.contains("\\") else {
+            return String(format: "segment_%06d.ts", index)
+        }
+        return name
     }
     
-    /// Writes the playlist used by FFmpeg for decrypt+combine into the working directory.
+    /// Builds an index-based local file name for `.sequential` mode, preserving known HLS media extensions and defaulting others to `.ts`.
+    static func localSegmentName(index: Int, for url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        let resolvedExtension = DefaultVideoProcessor.supportedSegmentExtensions.contains(ext) ? ext : "ts"
+        return String(format: "segment_%06d.%@", index, resolvedExtension)
+    }
+    
+    /// Writes `local_file_reformatted.m3u8` into the working directory.
     /// 
     /// Segment URIs are replaced by their local file names, and relative `URI="..."`
     /// attributes (keys, init sections) are made absolute so they still resolve after
     /// the playlist has been moved out of its original location.
-    private func writeLocalPlaylist(
+    private func writeReformattedLocalPlaylist(
         _ content: String, segments: [ResolvedSegment], baseURL: URL?, in workDir: URL
     ) throws {
         let lines = M3U8Parser.normalizedLines(content)
         var output: [String] = []
         output.reserveCapacity(lines.count)
         var segmentIndex = 0
-        var expectURI = false
+        var index = 0
         
-        for line in lines {
+        while index < lines.count {
+            let line = lines[index]
             if line.hasPrefix(EXTINF.tag) {
-                expectURI = true
-                output.append(line)
-            } else if expectURI && !line.hasPrefix("#") {
-                expectURI = false
-                guard segmentIndex < segments.count else {
-                    throw ProcessingError.noValidSegments()
+                if index + 1 < lines.count,
+                   !lines[index + 1].hasPrefix("#"),
+                   (try? TagCreation.createTag(EXTINF.self, text: "\(line)\n\(lines[index + 1])")) != nil {
+                    guard segmentIndex < segments.count else {
+                        throw ProcessingError.noValidSegments()
+                    }
+                    output.append(line)
+                    output.append(segments[segmentIndex].localName)
+                    segmentIndex += 1
+                    index += 2
+                    continue
                 }
-                output.append(segments[segmentIndex].localName)
-                segmentIndex += 1
-            } else if line.hasPrefix("#EXT-X-KEY:") || line.hasPrefix("#EXT-X-MAP:") {
+                // Skip dangling or malformed #EXTINF lines (consistent with M3U8Parser)
+                index += (index + 1 < lines.count && !lines[index + 1].hasPrefix("#")) ? 2 : 1
+                continue
+            } else if line.hasPrefix("#EXT-X-KEY:") {
                 output.append(Self.absolutizingURIAttribute(in: line, baseURL: baseURL))
+            } else if line.hasPrefix("#EXT-X-MAP:") {
+                let rewritten: String
+                if segmentIndex < segments.count, let mapName = segments[segmentIndex].initializationLocalName {
+                    rewritten = Self.replacingURIAttribute(in: line, with: mapName)
+                } else {
+                    rewritten = Self.absolutizingURIAttribute(in: line, baseURL: baseURL)
+                }
+                // Local init files are already sliced when MAP carried BYTERANGE.
+                output.append(Self.removingAttribute("BYTERANGE", from: rewritten))
+            } else if line.hasPrefix(EXT_X_BYTERANGE.tag) {
+                // Local segment files are already sliced to the declared range.
+                index += 1
+                continue
             } else {
                 output.append(line)
             }
+            index += 1
         }
         
         guard segmentIndex == segments.count else {
             throw ProcessingError.noValidSegments()
         }
         
-        let localM3U8File = workDir.appendingPathComponent(Constants.FileNames.localM3U8)
+        let reformattedM3U8File = workDir.appendingPathComponent(Constants.FileNames.localM3U8Reformatted)
         try output.joined(separator: "\n").appending("\n")
-            .write(to: localM3U8File, atomically: true, encoding: .utf8)
-        logger.debug("M3U8 content saved to \(localM3U8File.path)", category: .fileSystem)
+            .write(to: reformattedM3U8File, atomically: true, encoding: .utf8)
+        logger.debug("Reformatted M3U8 content saved to \(reformattedM3U8File.path)", category: .fileSystem)
+    }
+    
+    /// Writes an FFmpeg concat `file_list.txt` into the working directory for the resolved segments.
+    private func writeConcatFileList(for segments: [ResolvedSegment], in workDir: URL) throws {
+        let concatURL = workDir.appendingPathComponent(Constants.FileNames.fileList)
+        var content = String()
+        content.reserveCapacity(segments.count * 40)
+        for segment in segments {
+            content += "file '\(DefaultVideoProcessor.escapeConcatPath(segment.localName))'\n"
+        }
+        try content.write(to: concatURL, atomically: true, encoding: .utf8)
+    }
+    
+    /// Saves resolved AES-128 decryption key(s) into the working directory (`decryption_key.key`, ...)
+    /// and rewrites remote key URIs in `local_file_reformatted.m3u8` to point to the local key file(s).
+    private func persistResolvedKeys(from keyStore: KeyStore, to workDir: URL) async {
+        let resolved = await keyStore.resolvedKeys()
+        guard !resolved.isEmpty else { return }
+
+        var uriReplacements: [(remoteURI: String, localName: String)] = []
+        for (index, entry) in resolved.enumerated() {
+            let keyFileName = index == 0
+                ? Constants.FileNames.decryptionKey
+                : "decryption_key_\(index + 1).key"
+            let keyFileURL = workDir.appendingPathComponent(keyFileName)
+            do {
+                try entry.data.write(to: keyFileURL, options: .atomic)
+                logger.debug("Decryption key saved to \(keyFileURL.path)", category: .fileSystem)
+                if case .remote(let remoteURL) = entry.source {
+                    uriReplacements.append((remoteURL.absoluteString, keyFileName))
+                }
+            } catch {
+                logger.warning(
+                    "Failed to save decryption key \(keyFileURL.path): \(error.localizedDescription)",
+                    category: .fileSystem)
+            }
+        }
+
+        guard !uriReplacements.isEmpty else { return }
+        let reformattedURL = workDir.appendingPathComponent(Constants.FileNames.localM3U8Reformatted)
+        guard var reformatted = try? String(contentsOf: reformattedURL, encoding: .utf8) else { return }
+        for (remoteURI, localName) in uriReplacements {
+            reformatted = reformatted.replacingOccurrences(
+                of: "URI=\"\(remoteURI)\"",
+                with: "URI=\"\(localName)\""
+            )
+        }
+        try? reformatted.write(to: reformattedURL, atomically: true, encoding: .utf8)
     }
     
     /// Rewrites a relative `URI="..."` attribute in a tag line to an absolute URL.
@@ -717,6 +906,34 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             return line
         }
         return line.replacingCharacters(in: start.upperBound..<end, with: absolute.absoluteString)
+    }
+
+    static func replacingURIAttribute(in line: String, with replacement: String) -> String {
+        guard let start = line.range(of: "URI=\""),
+              let end = line[start.upperBound...].firstIndex(of: "\"") else {
+            return line
+        }
+        return line.replacingCharacters(in: start.upperBound..<end, with: replacement)
+    }
+
+    /// Drops a quoted attribute such as `BYTERANGE="720@0"` from a tag line.
+    static func removingAttribute(_ name: String, from line: String) -> String {
+        let token = "\(name)=\""
+        guard let start = line.range(of: token),
+              let end = line[start.upperBound...].firstIndex(of: "\"") else {
+            return line
+        }
+        var from = start.lowerBound
+        if from > line.startIndex, line[line.index(before: from)] == "," {
+            from = line.index(before: from)
+        }
+        var until = line.index(after: end)
+        if from == start.lowerBound, until < line.endIndex, line[until] == "," {
+            until = line.index(after: until)
+        }
+        var result = line
+        result.removeSubrange(from..<until)
+        return result
     }
 
     /// Process update custom key and iv
@@ -751,8 +968,8 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             return
         }
 
-        logger.debug("Custom key/iv are provided, will update local m3u8 file...", category: .processing)
-        let m3u8Path = workDir.appendingPathComponent(Constants.FileNames.localM3U8)
+        logger.debug("Custom key/iv are provided, will update reformatted local m3u8 file...", category: .processing)
+        let m3u8Path = workDir.appendingPathComponent(Constants.FileNames.localM3U8Reformatted)
         let m3u8Content = try String(contentsOf: m3u8Path, encoding: .utf8)
 
         if let keySegment = playlist.tags.keySegments.first {
@@ -776,19 +993,20 @@ public actor DefaultTaskManager: TaskManagerProtocol {
                 newKeyLine += ivAttribute
             }
 
-            var newContent = m3u8Content
-            let keyRegex = try NSRegularExpression(
-                pattern: #"^#EXT-X-KEY:.*$"#, options: [.anchorsMatchLines])
-            let fullRange = NSRange(location: 0, length: newContent.utf16.count)
-            if keyRegex.firstMatch(in: newContent, options: [], range: fullRange) != nil {
-                newContent = keyRegex.stringByReplacingMatches(
-                    in: newContent,
-                    options: [],
-                    range: fullRange,
-                    withTemplate: NSRegularExpression.escapedTemplate(for: newKeyLine)
-                )
-            }
-            try newContent.write(to: m3u8Path, atomically: true, encoding: .utf8)
+            let rewritten = m3u8Content
+                .components(separatedBy: .newlines)
+                .map { line -> String in
+                    guard line.hasPrefix("#EXT-X-KEY:") else { return line }
+                    let attributes = EXT_X_KEY.getAttributes(
+                        from: String(line.dropFirst("#EXT-X-KEY:".count)),
+                        seperatedBy: ",",
+                        extrasToRemove: ["\""]
+                    )
+                    let method = (attributes["METHOD"] ?? "NONE").uppercased()
+                    return method == "NONE" ? line : newKeyLine
+                }
+                .joined(separator: "\n")
+            try rewritten.write(to: m3u8Path, atomically: true, encoding: .utf8)
         }
 
         // create key file
@@ -819,6 +1037,8 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         taskInfo: inout TaskInfo,
         in workDir: URL,
         ffmpegDecrypts: Bool,
+        ffmpegKeys: [SegmentEncryption] = [],
+        outputFileName: String,
         verbose: Bool = false
     ) async throws {
         taskInfo.metrics.segmentCount = segments.count
@@ -826,30 +1046,41 @@ public actor DefaultTaskManager: TaskManagerProtocol {
         // Download segments with progress tracking
         updateStatus(taskInfo.id, .downloading(progress: 0))
         taskInfo.metrics.totalBytes = try await downloadSegmentsWithProgress(
-            segments, to: workDir, taskId: taskInfo.id, eventHandler: taskInfo.eventHandler)
+            segments, to: workDir, taskId: taskInfo.id, mode: taskInfo.mode,
+            eventHandler: taskInfo.eventHandler,
+            ffmpegKeys: ffmpegKeys,
+            prependInitialization: !ffmpegDecrypts)
+        try writeConcatFileList(for: segments, in: workDir)
         logger.debug(
             "Total processed: \(formatBytes(taskInfo.metrics.totalBytes)) data", category: .download
         )
         
         // Combine segments
-        let outputPath = workDir.appendingPathComponent(
-            getOutputFileName(from: taskInfo.url, customName: nil))
+        let outputPath = workDir.appendingPathComponent(outputFileName)
         let combineStartTime = Date()
         updateStatus(taskInfo.id, .processing)
         emit(.combining, to: taskInfo.eventHandler)
         if ffmpegDecrypts {
+            if taskInfo.mode.combine == .natural {
+                logger.debug("SAMPLE-AES decryption combines via local playlist order instead of directory .ts scan", category: .processing)
+            }
             logger.debug("Decrypting video segments with FFmpeg, and combining...", category: .processing)
             try await processor.decryptAndCombineSegments(
                 in: workDir,
                 with: Constants.FileNames.localM3U8,
-                outputFile: outputPath
+                outputFile: outputPath,
+                mode: taskInfo.mode
             )
         } else {
-            logger.debug("Combining video segments...", category: .processing)
+            logger.debug("Combining video segments (mode: \(taskInfo.mode.code))...", category: .processing)
+            let segmentOrder: [String]? = (taskInfo.mode.combine == .natural)
+                ? nil
+                : segments.map(\.localName)
             try await processor.combineSegments(
                 in: workDir,
                 outputFile: outputPath,
-                segmentOrder: segments.map(\.localName)
+                segmentOrder: segmentOrder,
+                mode: taskInfo.mode
             )
         }
         taskInfo.metrics.combineDuration = Date().timeIntervalSince(combineStartTime)
@@ -902,65 +1133,92 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     ///   - eventHandler: Receives a `.progress` event after each segment
     /// - Returns: Total number of bytes downloaded
     private func downloadSegmentsWithProgress(
-        _ segments: [ResolvedSegment], to directory: URL, taskId: String, eventHandler: DownloadEventHandler?
+        _ segments: [ResolvedSegment], to directory: URL, taskId: String,
+        mode: DownloadMode, eventHandler: DownloadEventHandler?,
+        ffmpegKeys: [SegmentEncryption] = [],
+        prependInitialization: Bool = true
     ) async throws -> Int64 {
         let (totalSegments, downloadStartTime) = (segments.count, Date())
         var (completedSegments, totalDownloadedBytes) = (0, Int64(0))
         
         let maxConcurrency = max(1, min(configuration.maxConcurrentDownloads, totalSegments))
         let configuration = self.configuration
+        let sanitizeSegments = (mode.download == .sanitized)
         // Keys are fetched once each, with the same headers and retries as playlists
         let downloader = self.downloader
-        let keyStore = KeyStore { url in try await downloader.downloadRawData(from: url) }
+        let keyStore = KeyStore { url in
+            if url.isFileURL {
+                return try Data(contentsOf: url)
+            }
+            return try await downloader.downloadRawData(from: url)
+        }
+        let resourceCache = ResourceCache()
+
+        for key in ffmpegKeys {
+            _ = try await keyStore.key(for: key.key)
+        }
+
+        try await downloadInitializationSections(
+            for: segments, to: directory, keyStore: keyStore,
+            resourceCache: resourceCache, sanitizeDisguisedHeader: sanitizeSegments)
         
-        try await withThrowingTaskGroup(of: Int64.self) { group in
-            var nextIndex = 0
-            
-            func addNext() {
-                let segment = segments[nextIndex]
-                nextIndex += 1
-                group.addTask {
-                    try await self.downloadSingleSegmentWithProgress(
-                        url: segment.url,
-                        to: directory.appendingPathComponent(segment.localName),
-                        config: configuration,
-                        encryption: segment.encryption,
-                        keyStore: keyStore)
-                }
-            }
-            
-            // Start initial batch of downloads
-            while nextIndex < min(maxConcurrency, totalSegments) {
-                addNext()
-            }
-            
-            // Process completed downloads and start new ones
-            while let downloadedBytes = try await group.next() {
-                completedSegments += 1
-                totalDownloadedBytes += downloadedBytes
-                let elapsedTime = Date().timeIntervalSince(downloadStartTime)
-                let downloadSpeed = elapsedTime > 0 ? Double(totalDownloadedBytes) / elapsedTime : 0
-                updateStatus(taskId, .downloading(progress: Double(completedSegments) / Double(totalSegments)))
-                if eventHandler != nil {
-                    // Sizes are unknown up front: extrapolate from completed segments
-                    let averageSegmentBytes = Double(totalDownloadedBytes) / Double(completedSegments)
-                    let secondsPerSegment = elapsedTime / Double(completedSegments)
-                    emit(.progress(DownloadProgress(
-                        totalSegments: totalSegments,
-                        completedSegments: completedSegments,
-                        totalBytes: Int64(averageSegmentBytes * Double(totalSegments)),
-                        downloadedBytes: totalDownloadedBytes,
-                        state: completedSegments == totalSegments ? .processing : .downloading,
-                        estimatedTimeRemaining: secondsPerSegment * Double(totalSegments - completedSegments),
-                        downloadSpeed: downloadSpeed
-                    )), to: eventHandler)
+        do {
+            try await withThrowingTaskGroup(of: Int64.self) { group in
+                var nextIndex = 0
+                
+                func addNext() {
+                    let segment = segments[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        try await self.downloadSingleSegmentWithProgress(
+                            segment: segment,
+                            to: directory.appendingPathComponent(segment.localName),
+                            directory: directory,
+                            config: configuration,
+                            keyStore: keyStore,
+                            resourceCache: resourceCache,
+                            sanitizeDisguisedHeader: sanitizeSegments,
+                            prependInitialization: prependInitialization)
+                    }
                 }
                 
-                if nextIndex < totalSegments {
+                // Start initial batch of downloads
+                while nextIndex < min(maxConcurrency, totalSegments) {
                     addNext()
                 }
+                
+                // Process completed downloads and start new ones
+                while let downloadedBytes = try await group.next() {
+                    completedSegments += 1
+                    totalDownloadedBytes += downloadedBytes
+                    let elapsedTime = Date().timeIntervalSince(downloadStartTime)
+                    let downloadSpeed = elapsedTime > 0 ? Double(totalDownloadedBytes) / elapsedTime : 0
+                    updateStatus(taskId, .downloading(progress: Double(completedSegments) / Double(totalSegments)))
+                    if eventHandler != nil {
+                        // Sizes are unknown up front: extrapolate from completed segments
+                        let averageSegmentBytes = Double(totalDownloadedBytes) / Double(completedSegments)
+                        let secondsPerSegment = elapsedTime / Double(completedSegments)
+                        emit(.progress(DownloadProgress(
+                            totalSegments: totalSegments,
+                            completedSegments: completedSegments,
+                            totalBytes: Int64(averageSegmentBytes * Double(totalSegments)),
+                            downloadedBytes: totalDownloadedBytes,
+                            state: completedSegments == totalSegments ? .processing : .downloading,
+                            estimatedTimeRemaining: secondsPerSegment * Double(totalSegments - completedSegments),
+                            downloadSpeed: downloadSpeed
+                        )), to: eventHandler)
+                    }
+                    
+                    if nextIndex < totalSegments {
+                        addNext()
+                    }
+                }
             }
+        } catch {
+            await persistResolvedKeys(from: keyStore, to: directory)
+            throw error
         }
+        await persistResolvedKeys(from: keyStore, to: directory)
         return totalDownloadedBytes
     }
     
@@ -972,16 +1230,92 @@ public actor DefaultTaskManager: TaskManagerProtocol {
     ///   - config: The configuration to use for the download
     /// - Returns: The number of bytes downloaded
     private nonisolated func downloadSingleSegmentWithProgress(
-        url: URL, to destinationURL: URL, config: DIConfiguration,
-        encryption: SegmentEncryption?, keyStore: KeyStore
+        segment: ResolvedSegment, to destinationURL: URL, directory: URL, config: DIConfiguration,
+        keyStore: KeyStore, resourceCache: ResourceCache,
+        sanitizeDisguisedHeader: Bool = false,
+        prependInitialization: Bool = true
     ) async throws -> Int64 {
-        var request = URLRequest(url: url, timeoutInterval: config.downloadTimeout)
+        try await fetchResource(
+            url: segment.url, byteRange: segment.byteRange, to: destinationURL,
+            config: config, resourceCache: resourceCache)
+
+        if let encryption = segment.encryption {
+            try await decryptFile(at: destinationURL, encryption: encryption, keyStore: keyStore, label: segment.url.lastPathComponent)
+        }
         
-        // Add default headers
+        if sanitizeDisguisedHeader {
+            let stripped = try SegmentSanitizer.sanitizeSegmentFileIfNeeded(at: destinationURL)
+            if stripped > 0 && config.logLevel >= .verbose {
+                Logger.verbose(
+                    "Stripped \(stripped)-byte disguised header from \(destinationURL.lastPathComponent)",
+                    category: .processing
+                )
+            }
+        }
+
+        if prependInitialization, let initName = segment.initializationLocalName {
+            let initURL = directory.appendingPathComponent(initName)
+            var combined = try Data(contentsOf: initURL)
+            combined.append(try Data(contentsOf: destinationURL))
+            try combined.write(to: destinationURL, options: .atomic)
+        }
+        
+        let fileSize = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        return Int64(fileSize)
+    }
+
+    private func downloadInitializationSections(
+        for segments: [ResolvedSegment], to directory: URL, keyStore: KeyStore,
+        resourceCache: ResourceCache, sanitizeDisguisedHeader: Bool
+    ) async throws {
+        var seen: Set<String> = []
+        for segment in segments {
+            guard let name = segment.initializationLocalName,
+                  let url = segment.initializationURL,
+                  seen.insert(name).inserted else { continue }
+            let destination = directory.appendingPathComponent(name)
+            try await fetchResource(
+                url: url, byteRange: segment.initializationByteRange, to: destination,
+                config: configuration, resourceCache: resourceCache)
+            if let initEncryption = segment.initializationEncryption {
+                try await decryptFile(at: destination, encryption: initEncryption, keyStore: keyStore, label: name)
+            }
+            if sanitizeDisguisedHeader {
+                _ = try SegmentSanitizer.sanitizeSegmentFileIfNeeded(at: destination)
+            }
+        }
+    }
+
+    private nonisolated func fetchResource(
+        url: URL, byteRange: MediaByteRange?, to destinationURL: URL,
+        config: DIConfiguration, resourceCache: ResourceCache
+    ) async throws {
+        if fileSystem.fileExists(at: destinationURL) {
+            try fileSystem.removeItem(at: destinationURL)
+        }
+
+        if url.isFileURL {
+            if let byteRange {
+                let data = try Data(contentsOf: url)
+                try Self.slice(data, range: byteRange, label: url.lastPathComponent).write(to: destinationURL, options: .atomic)
+            } else {
+                try fileSystem.copyItem(at: url, to: destinationURL)
+            }
+            return
+        }
+
+        if let byteRange {
+            let data = try await resourceCache.data(for: url) {
+                try await self.downloadRemoteData(from: url, config: config)
+            }
+            try Self.slice(data, range: byteRange, label: url.lastPathComponent).write(to: destinationURL, options: .atomic)
+            return
+        }
+
+        var request = URLRequest(url: url, timeoutInterval: config.downloadTimeout)
         for (key, value) in config.defaultHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        
         let (location, response) = try await networkClient.download(for: request)
         do {
             try NetworkError.validateHTTPResponse(response, url: url)
@@ -989,27 +1323,112 @@ public actor DefaultTaskManager: TaskManagerProtocol {
             try? fileSystem.removeItem(at: location)
             throw error
         }
-        
-        if fileSystem.fileExists(at: destinationURL) {
-            try fileSystem.removeItem(at: destinationURL)
-        }
         try fileSystem.copyItem(at: location, to: destinationURL)
-        try? fileSystem.removeItem(at: location) // Clean up temp file
-        
-        let fileSize = (try? destinationURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-        
-        if let encryption {
-            let key = try await keyStore.key(for: encryption.key)
-            let ciphertext = try Data(contentsOf: destinationURL)
-            let plaintext: Data
-            do {
-                plaintext = try AES128CBC.decrypt(ciphertext, key: key, iv: encryption.iv)
-            } catch let error as ProcessingError where error.code == 4022 {
-                throw ProcessingError.decryptionFailed("\(url.lastPathComponent): \(error.message)")
-            }
-            try plaintext.write(to: destinationURL, options: .atomic)
+        try? fileSystem.removeItem(at: location)
+    }
+
+    private nonisolated func downloadRemoteData(from url: URL, config: DIConfiguration) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: config.downloadTimeout)
+        for (key, value) in config.defaultHeaders {
+            request.setValue(value, forHTTPHeaderField: key)
         }
-        return Int64(fileSize)
+        let (data, response) = try await networkClient.data(for: request)
+        try NetworkError.validateHTTPResponse(response, url: url)
+        return data
+    }
+
+    private nonisolated func decryptFile(
+        at url: URL, encryption: SegmentEncryption, keyStore: KeyStore, label: String
+    ) async throws {
+        let key = try await keyStore.key(for: encryption.key)
+        let ciphertext = try Data(contentsOf: url)
+        do {
+            let plaintext = try AES128CBC.decrypt(ciphertext, key: key, iv: encryption.iv)
+            try plaintext.write(to: url, options: .atomic)
+        } catch let error as ProcessingError where error.code == 4022 {
+            throw ProcessingError.decryptionFailed("\(label): \(error.message)")
+        }
+    }
+
+    private static func slice(_ data: Data, range: MediaByteRange, label: String) throws -> Data {
+        let offset = range.offset ?? 0
+        let end = offset + range.length
+        guard offset >= 0, end <= data.count else {
+            throw ProcessingError.corruptedSource("\(label) is shorter than BYTERANGE \(offset)+\(range.length)")
+        }
+        return data.subdata(in: offset..<end)
+    }
+
+    /// Downloads a separate audio rendition and muxes it with the combined video.
+    private func downloadAndMuxSeparateAudio(
+        audioPlaylistURL: URL, videoOutput: URL, taskInfo: inout TaskInfo, workDir: URL
+    ) async throws {
+        let audioContent: String
+        if audioPlaylistURL.isFileURL {
+            audioContent = try fileSystem.content(at: audioPlaylistURL)
+        } else {
+            audioContent = try await downloader.downloadContent(from: audioPlaylistURL)
+        }
+        guard !audioContent.isEmpty else { throw ProcessingError.emptyContent() }
+        guard case .media(let audioPlaylist) = try parser.parseContent(
+            audioContent, baseURL: audioPlaylistURL.deletingLastPathComponent(), type: .media) else {
+            throw ProcessingError.noValidSegments()
+        }
+
+        let audioDir = workDir.appendingPathComponent("audio", isDirectory: true)
+        try fileSystem.createDirectory(at: audioDir, withIntermediateDirectories: true)
+        var segments = try Self.resolveSegments(of: audioPlaylist, content: audioContent, mode: taskInfo.mode)
+        if taskInfo.mode.download == .original {
+            let uniqueNames = Set(segments.map(\.localName))
+            if uniqueNames.count < segments.count {
+                throw ProcessingError.pipelineModeMismatch(
+                    "Separate audio playlist contains \(segments.count) segments that collide into \(uniqueNames.count) local filename(s) under download strategy 1; use download strategy 2 or 3 (e.g. --mode 2\(taskInfo.mode.combine.rawValue) or --mode 3\(taskInfo.mode.combine.rawValue))."
+                )
+            }
+        }
+        let plan = try EncryptionPlan.make(
+            content: audioContent, baseURL: audioPlaylist.baseUrl, strategy: taskInfo.decryptionStrategy)
+        guard plan.segments.count == segments.count else { throw ProcessingError.noValidSegments() }
+        try audioContent.write(
+            to: audioDir.appendingPathComponent(Constants.FileNames.localM3U8), atomically: true, encoding: .utf8)
+        try writeReformattedLocalPlaylist(
+            audioContent, segments: segments, baseURL: audioPlaylist.baseUrl, in: audioDir)
+        try processUpdateCustomKeyAndIV(audioPlaylist, taskInfo: taskInfo, in: audioDir)
+        if !plan.requiresFFmpegDecryption {
+            for index in segments.indices {
+                segments[index].encryption = plan.segments[index]
+                segments[index].initializationEncryption = plan.initializations[index]
+            }
+        }
+        let audioOutputName = "audio_combined.mp4"
+        try await processMediaPlaylistOptimized(
+            audioPlaylist, segments: segments, taskInfo: &taskInfo, in: audioDir,
+            ffmpegDecrypts: plan.requiresFFmpegDecryption, ffmpegKeys: plan.ffmpegKeys,
+            outputFileName: audioOutputName)
+        try await processor.mux(
+            videoURL: videoOutput,
+            audioURL: audioDir.appendingPathComponent(audioOutputName),
+            outputFile: videoOutput
+        )
+    }
+}
+
+/// Caches full remote resources so BYTERANGE segments that share a URI are fetched once.
+actor ResourceCache {
+    private var tasks: [URL: Task<Data, Error>] = [:]
+
+    func data(for url: URL, fetch: @escaping @Sendable () async throws -> Data) async throws -> Data {
+        if let existing = tasks[url] {
+            return try await existing.value
+        }
+        let task = Task { try await fetch() }
+        tasks[url] = task
+        do {
+            return try await task.value
+        } catch {
+            tasks[url] = nil
+            throw error
+        }
     }
 }
  

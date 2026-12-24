@@ -94,6 +94,28 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
         outputFile: URL,
         segmentOrder: [String]? = nil
     ) async throws {
+        try await combineSegments(
+            in: directory,
+            outputFile: outputFile,
+            segmentOrder: segmentOrder,
+            mode: .default
+        )
+    }
+
+    /// Combines multiple video segments into a single output file according to `mode` (`download 1|2|3` × `combine a|b|c|d`).
+    ///
+    /// - `combine == .natural` (`a`): Scans `.ts` files in `directory` sorted naturally and runs standard lossless `-c copy`.
+    /// - `combine == .playlist` (`b`): Uses `segmentOrder` (or broader segment discovery) with standard lossless `-c copy`.
+    /// - `combine == .smart` (`c`): Runs enhanced remux (`+genpts+igndts+discardcorrupt`, `-map 0:v? -map 0:a? -dn -sn -c copy`)
+    ///   and falls back to H.264/AAC re-encoding if stream copy fails for non-disguised codec reasons.
+    /// - `combine == .transcode` (`d`): Forces unified H.264/AAC re-encoding directly.
+    /// - When `mode.download == .sanitized` (`3`), disguised non-TS prefixes (BMP/PNG/GIF/...) are stripped before FFmpeg runs.
+    public func combineSegments(
+        in directory: URL,
+        outputFile: URL,
+        segmentOrder: [String]?,
+        mode: DownloadMode
+    ) async throws {
         guard let ffmpegCommand = configuration.ffmpegPath else {
             throw ProcessingError.ffmpegNotFound()
         }
@@ -107,26 +129,103 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
                 }
                 return file
             }
-        } else {
+        } else if mode.combine == .natural {
+            // Strategy 'a' scans .ts files in natural filename order
             segmentFiles = try await findSegmentFiles(in: directory)
+        } else {
+            segmentFiles = try await findSmartSegmentFiles(in: directory, excluding: outputFile)
         }
         
         guard !segmentFiles.isEmpty else {
             throw ProcessingError.noValidSegments()
         }
         
+        if mode.download == .sanitized {
+            var strippedCount = 0
+            for file in segmentFiles {
+                let stripped = try SegmentSanitizer.sanitizeSegmentFileIfNeeded(at: file)
+                if stripped > 0 {
+                    strippedCount += 1
+                }
+            }
+            if strippedCount > 0 {
+                Logger.debug(
+                    "Stripped disguised non-TS headers from \(strippedCount) segment file(s) before combining",
+                    category: .processing
+                )
+            }
+        }
+        if mode.combine == .transcode || mode.combine == .smart {
+            try Self.rejectDisguisedHeaders(in: segmentFiles, mode: mode)
+        }
+        
         // Create concat file with optimized I/O
         let concatFile = try await createConcatFile(segments: segmentFiles, in: directory)
         
-        // Use FFmpeg with optimized parameters
-        let arguments = buildConcatSegmentsFFmpegArguments(concatFile: concatFile, outputFile: outputFile)
+        switch mode.combine {
+        case .natural, .playlist:
+            let arguments = buildConcatSegmentsFFmpegArguments(concatFile: concatFile, outputFile: outputFile)
+            try await executeFFmpeg(
+                command: ffmpegCommand,
+                arguments: arguments,
+                workingDirectory: directory.path,
+                retryTransientFailures: false
+            )
 
-        try await executeFFmpeg(
-            command: ffmpegCommand,
-            arguments: arguments,
-            workingDirectory: directory.path,
-            retryTransientFailures: false
-        )
+        case .smart:
+            let smartArguments = buildSmartConcatSegmentsFFmpegArguments(
+                concatFile: concatFile, outputFile: outputFile
+            )
+            do {
+                try await executeFFmpeg(
+                    command: ffmpegCommand,
+                    arguments: smartArguments,
+                    workingDirectory: directory.path,
+                    retryTransientFailures: false
+                )
+            } catch let primaryError {
+                // Never transcode a 1x1 disguised BMP/PNG/GIF image into a blank video
+                if let procErr = primaryError as? ProcessingError,
+                   Self.isDisguisedImageStreamError(stderr: procErr.message) {
+                    throw ProcessingError.pipelineModeMismatch(
+                        "FFmpeg probed a disguised image stream while combining; "
+                        + "use download strategy 3 (e.g. --mode 3c or --mode 3d) so image headers are stripped before encoding"
+                    )
+                }
+                Logger.warning(
+                    "Smart stream-copy combine failed, retrying with H.264/AAC transcode fallback: \(primaryError.localizedDescription)",
+                    category: .processing
+                )
+                let fallbackArguments = buildTranscodeFallbackFFmpegArguments(
+                    concatFile: concatFile, outputFile: outputFile
+                )
+                do {
+                    try await executeFFmpeg(
+                        command: ffmpegCommand,
+                        arguments: fallbackArguments,
+                        workingDirectory: directory.path,
+                        retryTransientFailures: false
+                    )
+                } catch {
+                    Logger.debug(
+                        "Transcode fallback also failed: \(error.localizedDescription)",
+                        category: .processing
+                    )
+                    throw primaryError
+                }
+            }
+
+        case .transcode:
+            let transcodeArguments = buildTranscodeFallbackFFmpegArguments(
+                concatFile: concatFile, outputFile: outputFile
+            )
+            try await executeFFmpeg(
+                command: ffmpegCommand,
+                arguments: transcodeArguments,
+                workingDirectory: directory.path,
+                retryTransientFailures: false
+            )
+        }
     }
     
     /// Decrypts a single video segment using the provided key
@@ -182,16 +281,40 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
     ///   - `ProcessingError.ffmpegNotFound` if FFmpeg is not available
     ///   - `ProcessingError` if FFmpeg execution fails
     public func decryptAndCombineSegments(in directory: URL, with localM3U8FileName: String, outputFile: URL) async throws {
+        try await decryptAndCombineSegments(
+            in: directory, with: localM3U8FileName, outputFile: outputFile, mode: .default)
+    }
+
+    public func decryptAndCombineSegments(
+        in directory: URL,
+        with localM3U8FileName: String,
+        outputFile: URL,
+        mode: DownloadMode
+    ) async throws {
         guard let ffmpegCommand = configuration.ffmpegPath else {
             throw ProcessingError.ffmpegNotFound()
         }
         
         let m3u8File = directory.appendingPathComponent(localM3U8FileName)
-        let formatM3U8File = try formatDecryptLocalM3U8File(url: m3u8File)
+        let preformattedM3U8File = directory.appendingPathComponent(Constants.FileNames.localM3U8Reformatted)
+        let formatM3U8File = fileSystem.fileExists(at: preformattedM3U8File)
+            ? preformattedM3U8File
+            : try formatDecryptLocalM3U8File(url: m3u8File)
+
+        let segmentFiles = try await findSmartSegmentFiles(in: directory, excluding: outputFile)
+        if mode.download == .sanitized {
+            for file in segmentFiles {
+                _ = try SegmentSanitizer.sanitizeSegmentFileIfNeeded(at: file)
+            }
+        }
+        if mode.combine == .transcode || mode.combine == .smart {
+            try Self.rejectDisguisedHeaders(in: segmentFiles, mode: mode)
+        }
 
         do {
             // Method 1 - playlist rewritten to reference the local segment files
-            let arguments = buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: formatM3U8File, outputFile: outputFile)
+            let arguments = buildDecryptAndCombineSegmentsFFmpegArguments(
+                m3u8File: formatM3U8File, outputFile: outputFile, mode: mode)
             try await executeFFmpeg(
                 command: ffmpegCommand,
                 arguments: arguments,
@@ -199,12 +322,37 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
                 retryTransientFailures: true // key URIs may be fetched over the network
             )
         } catch let primaryError {
+            if mode.combine == .smart,
+               let procErr = primaryError as? ProcessingError,
+               !Self.isDisguisedImageStreamError(stderr: procErr.message) {
+                Logger.warning(
+                    "SAMPLE-AES smart combine failed, retrying with H.264/AAC transcode fallback: \(primaryError.localizedDescription)",
+                    category: .processing
+                )
+                let fallback = buildDecryptAndCombineSegmentsFFmpegArguments(
+                    m3u8File: formatM3U8File, outputFile: outputFile,
+                    mode: DownloadMode(download: mode.download, combine: .transcode)
+                )
+                do {
+                    try await executeFFmpeg(
+                        command: ffmpegCommand,
+                        arguments: fallback,
+                        workingDirectory: directory.path,
+                        retryTransientFailures: true
+                    )
+                    return
+                } catch {
+                    Logger.debug("SAMPLE-AES transcode fallback also failed: \(error.localizedDescription)", category: .processing)
+                    throw primaryError
+                }
+            }
             // Method 2 - let FFmpeg resolve the original playlist itself
             Logger.debug(
                 "Decrypt with local playlist failed, retrying with original playlist: \(primaryError.localizedDescription)",
                 category: .processing
             )
-            let arguments = buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: m3u8File, outputFile: outputFile)
+            let arguments = buildDecryptAndCombineSegmentsFFmpegArguments(
+                m3u8File: m3u8File, outputFile: outputFile, mode: mode)
             do {
                 try await executeFFmpeg(
                     command: ffmpegCommand,
@@ -218,6 +366,35 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
                 throw primaryError
             }
         }
+    }
+
+    public func mux(videoURL: URL, audioURL: URL, outputFile: URL) async throws {
+        guard let ffmpegCommand = configuration.ffmpegPath else {
+            throw ProcessingError.ffmpegNotFound()
+        }
+        let temporaryOutput = outputFile.deletingLastPathComponent()
+            .appendingPathComponent("mux_\(UUID().uuidString).mp4")
+        let arguments = globalFFmpegArguments() + [
+            "-y",
+            "-i", videoURL.path,
+            "-i", audioURL.path,
+            "-map", "0:v:0?",
+            "-map", "1:a:0?",
+            "-c", "copy",
+            "-shortest",
+            temporaryOutput.path
+        ]
+        try await executeFFmpeg(
+            command: ffmpegCommand,
+            arguments: arguments,
+            workingDirectory: outputFile.deletingLastPathComponent().path,
+            retryTransientFailures: false
+        )
+        if fileSystem.fileExists(at: outputFile) {
+            try fileSystem.removeItem(at: outputFile)
+        }
+        try fileSystem.copyItem(at: temporaryOutput, to: outputFile)
+        try? fileSystem.removeItem(at: temporaryOutput)
     }
 
     /// Rewrites segment URIs in a local decrypted M3U8 playlist.
@@ -249,7 +426,9 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
                     continue
                 }
                 if trimmed.hasPrefix("#") {
-                    expectSegmentURI = false
+                    if trimmed.hasPrefix("#EXTINF:") || trimmed.hasPrefix("#EXT-X-ENDLIST") {
+                        expectSegmentURI = false
+                    }
                     continue
                 }
 
@@ -354,15 +533,82 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
         ]
         return markers.contains { text.contains($0) }
     }
+
+    /// Detects whether FFmpeg failed because an unstripped disguised image header (BMP/PNG/GIF/WebP) was probed as video.
+    static func isDisguisedImageStreamError(stderr: String) -> Bool {
+        let lower = stderr.lowercased()
+        let imageMarkers = [
+            "codec bmp",
+            "codec png",
+            "codec gif",
+            "codec webp",
+            "video: bmp",
+            "video: png",
+            "video: gif",
+            "video: webp"
+        ]
+        return imageMarkers.contains { lower.contains($0) }
+    }
     
-    /// Finds all video segment files in the specified directory
+    /// Known HLS media segment file extensions preserved in `.sequential` and `.smart` modes.
+    static let supportedSegmentExtensions: Set<String> = [
+        "ts", "m2ts", "mts",
+        "m4s", "mp4", "m4v", "m4a", "cmfv", "cmfa", "fmp4",
+        "aac", "ac3", "ec3", "mp3"
+    ]
+
+    /// Internal working filenames that must never be treated as media segments.
+    private static let reservedWorkingFileNames: Set<String> = [
+        Constants.FileNames.masterM3U8,
+        Constants.FileNames.fileList,
+        Constants.FileNames.localM3U8,
+        Constants.FileNames.localM3U8Reformatted,
+        Constants.FileNames.decryptionKey
+    ]
+
+    /// Discovers media segments (including extensionless files) for standalone `.smart` directory combining.
+    private func findSmartSegmentFiles(in directory: URL, excluding outputFile: URL) async throws -> [URL] {
+        let excludedOutput = outputFile.standardizedFileURL
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let contents = try self.fileSystem.contentsOfDirectory(at: directory)
+                    let segmentFiles = contents
+                        .filter { url in
+                            guard url.standardizedFileURL != excludedOutput else { return false }
+                            let name = url.lastPathComponent
+                            guard !name.isEmpty,
+                                  !name.hasPrefix("."),
+                                  !Self.reservedWorkingFileNames.contains(name),
+                                  !(name.hasPrefix("decryption_key_") && name.hasSuffix(".key")),
+                                  !(name.hasPrefix("init_") && name.dropFirst(5).prefix(6).count == 6 && name.dropFirst(5).prefix(6).allSatisfy(\.isNumber)) else {
+                                return false
+                            }
+                            if (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                                return false
+                            }
+                            let ext = url.pathExtension.lowercased()
+                            return ext.isEmpty || Self.supportedSegmentExtensions.contains(ext)
+                        }
+                        .sorted { url1, url2 in
+                            url1.lastPathComponent.localizedStandardCompare(url2.lastPathComponent) == .orderedAscending
+                        }
+                    continuation.resume(returning: segmentFiles)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Finds all `.ts` video segment files in the specified directory (Scheme 1 / `.default` mode).
     /// 
-    /// This method efficiently scans a directory for `.ts` segment files and returns
-    /// them sorted in the correct order for concatenation.
+    /// This method scans a directory for `.ts` segment files and returns
+    /// them sorted naturally by filename for concatenation.
     /// 
     /// - Parameter directory: The directory to search for segment files
     /// 
-    /// - Returns: An array of URLs to segment files, sorted by filename
+    /// - Returns: An array of URLs to `.ts` segment files, sorted by filename
     /// 
     /// - Throws: `FileSystemError` if directory access fails
     private func findSegmentFiles(in directory: URL) async throws -> [URL] {
@@ -371,9 +617,12 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
                 do {
                     let contents = try self.fileSystem.contentsOfDirectory(at: directory)
                     
-                    // Filter and sort segments efficiently
+                    // Filter and sort .ts / .m4s segments efficiently (original natural-sort combine algorithm)
                     let segmentFiles = contents
-                        .filter { $0.pathExtension.lowercased() == "ts" }
+                        .filter {
+                            let ext = $0.pathExtension.lowercased()
+                            return ext == "ts" || ext == "m4s"
+                        }
                         .sorted { url1, url2 in
                             // Natural sort by filename
                             url1.lastPathComponent.localizedStandardCompare(url2.lastPathComponent) == .orderedAscending
@@ -456,6 +705,60 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
         ]
     }
 
+    /// Builds enhanced FFmpeg arguments for Mode 3 (`.smart`) stream-copy concatenation.
+    ///
+    /// Tolerates corrupt packets and DTS discontinuities, probes deeper for late streams,
+    /// and explicitly selects video/audio tracks while dropping `timed_id3`/data/subtitle
+    /// tracks that commonly cause MP4 muxer failures.
+    func buildSmartConcatSegmentsFFmpegArguments(concatFile: URL, outputFile: URL) -> [String] {
+        globalFFmpegArguments() + [
+            "-y",
+            "-fflags", "+genpts+igndts+discardcorrupt",
+            "-err_detect", "ignore_err",
+            "-analyzeduration", "20M",
+            "-probesize", "20M",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", concatFile.path,
+            "-map", "0:v?",
+            "-map", "0:a?",
+            "-dn",
+            "-sn",
+            "-c", "copy",
+            "-avoid_negative_ts", "make_zero",
+            "-max_muxing_queue_size", "4096",
+            "-movflags", "+faststart",
+            outputFile.path
+        ]
+    }
+
+    /// Builds H.264/AAC transcode fallback FFmpeg arguments when stream copy is incompatible with MP4.
+    func buildTranscodeFallbackFFmpegArguments(concatFile: URL, outputFile: URL) -> [String] {
+        globalFFmpegArguments() + [
+            "-y",
+            "-fflags", "+genpts+igndts+discardcorrupt",
+            "-err_detect", "ignore_err",
+            "-analyzeduration", "20M",
+            "-probesize", "20M",
+            "-f", "concat",
+            "-safe", "0",
+            "-i", concatFile.path,
+            "-map", "0:v:0?",
+            "-map", "0:a:0?",
+            "-dn",
+            "-sn",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "128k",
+            "-avoid_negative_ts", "make_zero",
+            "-movflags", "+faststart",
+            outputFile.path
+        ]
+    }
+
     /// Builds optimized FFmpeg arguments for decrypting and combining video segments
     /// 
     /// This method creates an array of FFmpeg command-line arguments optimized
@@ -466,14 +769,76 @@ public struct DefaultVideoProcessor: VideoProcessorProtocol {
     ///   - outputFile: The URL of the output video file
     /// 
     /// - Returns: An array of FFmpeg command-line arguments
-    func buildDecryptAndCombineSegmentsFFmpegArguments(m3u8File: URL, outputFile: URL) -> [String] {
-        globalFFmpegArguments() + [
+    func buildDecryptAndCombineSegmentsFFmpegArguments(
+        m3u8File: URL, outputFile: URL, mode: DownloadMode = .default
+    ) -> [String] {
+        var arguments = globalFFmpegArguments() + [
             "-y", // Overwrite output file
             "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
             "-allowed_extensions", "ALL",
-            "-i", m3u8File.path,
-            "-c", "copy",
+        ]
+        switch mode.combine {
+        case .smart, .transcode:
+            arguments += [
+                "-fflags", "+genpts+igndts+discardcorrupt",
+                "-err_detect", "ignore_err",
+                "-analyzeduration", "20M",
+                "-probesize", "20M",
+            ]
+        case .natural, .playlist:
+            break
+        }
+        arguments += ["-i", m3u8File.path]
+        switch mode.combine {
+        case .transcode:
+            arguments += [
+                "-map", "0:v:0?",
+                "-map", "0:a:0?",
+                "-dn", "-sn",
+                "-c:v", "libx264",
+                "-preset", "veryfast",
+                "-crf", "23",
+                "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-b:a", "128k",
+            ]
+        case .smart:
+            arguments += [
+                "-map", "0:v?",
+                "-map", "0:a?",
+                "-dn", "-sn",
+                "-c", "copy",
+                "-max_muxing_queue_size", "4096",
+            ]
+        case .natural, .playlist:
+            arguments += ["-c", "copy"]
+        }
+        arguments += [
+            "-avoid_negative_ts", "make_zero",
+            "-movflags", "+faststart",
             outputFile.path
         ]
+        return arguments
+    }
+
+    /// Fails when any segment still starts with a disguised image header ahead of MPEG-TS.
+    static func rejectDisguisedHeaders(in files: [URL], mode: DownloadMode) throws {
+        for file in files {
+            let handle = try FileHandle(forReadingFrom: file)
+            let probe: Data
+            do {
+                probe = try handle.read(upToCount: SegmentSanitizer.maxScanBytes + SegmentSanitizer.tsPacketSize * 4) ?? Data()
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            if let offset = SegmentSanitizer.mpegTSPayloadOffset(in: probe), offset > 0 {
+                throw ProcessingError.pipelineModeMismatch(
+                    "Detected \(offset)-byte disguised header ahead of MPEG-TS stream in '\(file.lastPathComponent)'; "
+                    + "use download strategy 3 (e.g. --mode 3\(mode.combine.rawValue)) so disguised image headers are stripped before encoding"
+                )
+            }
+        }
     }
 }

@@ -154,6 +154,14 @@ public protocol VideoProcessorProtocol: Sendable {
     ///   - `FileSystemError` if file operations fail
     func combineSegments(in directory: URL, outputFile: URL, segmentOrder: [String]?) async throws
     
+    /// Combines multiple video segments into a single output file using the specified download/combine mode.
+    func combineSegments(
+        in directory: URL,
+        outputFile: URL,
+        segmentOrder: [String]?,
+        mode: DownloadMode
+    ) async throws
+    
     /// Decrypts an encrypted video segment
     /// 
     /// This method decrypts an encrypted video segment using the provided
@@ -196,6 +204,17 @@ public protocol VideoProcessorProtocol: Sendable {
     /// try await processor.decryptAndCombineSegments(in: segmentsDir, with: localM3U8FileName, outputFile: outputVideo) 
     /// ```
     func decryptAndCombineSegments(in directory: URL, with localM3U8FileName: String, outputFile: URL) async throws
+
+    /// Decrypts SAMPLE-AES segments and combines them using `mode`.
+    func decryptAndCombineSegments(
+        in directory: URL,
+        with localM3U8FileName: String,
+        outputFile: URL,
+        mode: DownloadMode
+    ) async throws
+
+    /// Muxes a video-only file with a separate audio file into `outputFile`.
+    func mux(videoURL: URL, audioURL: URL, outputFile: URL) async throws
 }
 
 /// Extension for VideoProcessorProtocol to provide a default implementation of combineSegments
@@ -203,6 +222,33 @@ public extension VideoProcessorProtocol {
     /// Combines segments using filename sort when no playlist order is provided.
     func combineSegments(in directory: URL, outputFile: URL) async throws {
         try await combineSegments(in: directory, outputFile: outputFile, segmentOrder: nil)
+    }
+
+    /// Default implementation forwarding to `combineSegments(in:outputFile:segmentOrder:)` for custom conformers.
+    func combineSegments(
+        in directory: URL,
+        outputFile: URL,
+        segmentOrder: [String]?,
+        mode: DownloadMode
+    ) async throws {
+        try await combineSegments(in: directory, outputFile: outputFile, segmentOrder: segmentOrder)
+    }
+
+    /// Default implementation forwarding to `decryptAndCombineSegments(in:with:outputFile:)`.
+    func decryptAndCombineSegments(
+        in directory: URL,
+        with localM3U8FileName: String,
+        outputFile: URL,
+        mode: DownloadMode
+    ) async throws {
+        try await decryptAndCombineSegments(in: directory, with: localM3U8FileName, outputFile: outputFile)
+    }
+
+    /// Default mux concatenates the two files so test processors stay small.
+    func mux(videoURL: URL, audioURL: URL, outputFile: URL) async throws {
+        var data = try Data(contentsOf: videoURL)
+        data.append(try Data(contentsOf: audioURL))
+        try data.write(to: outputFile)
     }
 }
 
@@ -337,6 +383,12 @@ public struct TaskRequest: Sendable {
     /// Variant to pick when `url` is a master playlist (ignored for media playlists)
     public let quality: DownloadQuality
     
+    /// Download and segment combination mode (`.default` or `.sequential`)
+    public let mode: DownloadMode
+    
+    /// Whether to retain the temporary working directory after task completion or failure
+    public let keepTempFiles: Bool
+    
     /// Receives progress, warnings and the final result. The library itself never
     /// prints; when `nil`, events are only logged.
     public let eventHandler: DownloadEventHandler?
@@ -352,6 +404,8 @@ public struct TaskRequest: Sendable {
     ///   - verbose: Whether to output detailed information during the download process
     ///   - decryptionStrategy: Decryption strategy for encrypted segments
     ///   - quality: Variant to pick when `url` is a master playlist (default: `.highest`)
+    ///   - mode: Segment naming and combination mode (default: `.default`)
+    ///   - keepTempFiles: Whether to keep the temporary segment directory on disk (default: `false`)
     ///   - eventHandler: Receives `DownloadEvent`s (progress, warnings, result); see `DownloadEvent`
     public init(
         url: URL,
@@ -362,6 +416,8 @@ public struct TaskRequest: Sendable {
         verbose: Bool = false,
         decryptionStrategy: DecryptionStrategy = .normal,
         quality: DownloadQuality = .highest,
+        mode: DownloadMode = .default,
+        keepTempFiles: Bool = false,
         eventHandler: DownloadEventHandler? = nil
     ) {
         self.url = url
@@ -372,6 +428,8 @@ public struct TaskRequest: Sendable {
         self.verbose = verbose
         self.decryptionStrategy = decryptionStrategy
         self.quality = quality
+        self.mode = mode
+        self.keepTempFiles = keepTempFiles
         self.eventHandler = eventHandler
     }
 }
