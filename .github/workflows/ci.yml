@@ -3,44 +3,86 @@ name: CI
 on:
   push:
     branches: [ main, develop ]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'Logo-*.png'
   pull_request:
     branches: [ main ]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'Logo-*.png'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  test-macos:
+    name: macOS (Swift 6.0)
     runs-on: macos-latest
-    
+    timeout-minutes: 20
+
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Setup Swift
-      uses: swift-actions/setup-swift@v2
-      with:
-        swift-version: '6.0'
-    
-    - name: Build
-      run: swift build -v
-    
-    - name: Run tests
-      run: swift test -v
-    
-    - name: Build for release
-      run: swift build -c release
-    
+      - uses: actions/checkout@v4
+
+      - name: Setup Swift
+        uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: '6.0'
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Build
+        run: swift build
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build for release
+        run: swift build -c release
+
+  test-linux:
+    name: Linux (Swift 6.0)
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: linux-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          restore-keys: |
+            linux-spm-
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build for release
+        run: swift build -c release
+
   lint:
+    name: SwiftLint
     runs-on: macos-latest
-    
+    timeout-minutes: 15
+
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Setup Swift
-      uses: swift-actions/setup-swift@v2
-      with:
-        swift-version: '6.0'
-    
-    - name: Install SwiftLint
-      run: |
-        brew install swiftlint
-    
-    - name: Run SwiftLint
-      run: swiftlint lint --reporter github-actions-logging 
+      - uses: actions/checkout@v4
+
+      - name: Install SwiftLint
+        run: brew install swiftlint
+
+      - name: Run SwiftLint
+        run: swiftlint lint --reporter github-actions-logging
