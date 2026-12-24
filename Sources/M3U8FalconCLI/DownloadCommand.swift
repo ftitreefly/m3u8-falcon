@@ -258,26 +258,26 @@ extension DownloadQuality: ExpressibleByArgument {
 
 struct OutputFormatter {
     static func printSuccess(_ message: String) {
-        Console.out("✓ \(message)\n")
+        Console.out("✅ \(message)\n")
     }
     
     /// Errors go to standard error so they are visible even when stdout is redirected
     static func printError(_ message: String) {
-        Console.err("✗ \(message)\n")
+        Console.err("❌ \(message)\n")
     }
     
     static func printInfo(_ message: String) {
-        Console.out("· \(message)\n")
+        Console.out("ℹ️  \(message)\n")
     }
     
     static func printWarning(_ message: String) {
-        Console.err("⚠  \(message)\n")
+        Console.err("⚠️  \(message)\n")
     }
     
     /// Prints formatted performance metrics
     static func printPerformanceMetrics(_ metrics: PerformanceMetrics) {
         Console.out("\n")
-        Console.out("◈ Performance Metrics:\n")
+        Console.out("📊 Performance Metrics:\n")
         Console.out("  • Completed Tasks: \(metrics.completedTasks)\n")
         Console.out("  • Active Tasks: \(metrics.activeTasks)\n")
         

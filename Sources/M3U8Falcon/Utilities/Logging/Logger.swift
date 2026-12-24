@@ -63,15 +63,15 @@ public enum LogCategory: String, CaseIterable, Sendable {
     
     var emoji: String {
         switch self {
-        case .general: return "◇"
-        case .network: return "⇄"
-        case .fileSystem: return "📂"
-        case .parsing: return "◧"
-        case .processing: return "⚙"
-        case .taskManager: return "◎"
-        case .download: return "⬇"
-        case .cli: return "▸"
-        case .extraction: return "◈"
+        case .general: return "📋"
+        case .network: return "🌐"
+        case .fileSystem: return "📁"
+        case .parsing: return "📝"
+        case .processing: return "⚙️"
+        case .taskManager: return "🎯"
+        case .download: return "⬇️"
+        case .cli: return "💻"
+        case .extraction: return "🔗"
         }
     }
 }
@@ -255,7 +255,7 @@ public struct Logger: LoggerProtocol {
         Logger.log(.verbose, message: message, category: category, file: file, function: function, line: line)
     }
     nonisolated public func warning(_ message: String, category: LogCategory, file: String, function: String, line: Int) {
-        Logger.log(.info, message: "⚠  \(message)", category: category, file: file, function: function, line: line)
+        Logger.warning(message, category: category, file: file, function: function, line: line)
     }
     
     // MARK: - Static Logging Methods
@@ -363,7 +363,7 @@ public struct Logger: LoggerProtocol {
         function: String = #function,
         line: Int = #line
     ) {
-        log(.info, message: "✓ \(message)", category: category, file: file, function: function, line: line)
+        log(.info, message: "✅ \(message)", category: category, file: file, function: function, line: line)
     }
     
     /// Log a warning message (info level with warning formatting)
@@ -394,7 +394,7 @@ public struct Logger: LoggerProtocol {
         function: String = #function,
         line: Int = #line
     ) {
-        log(.info, message: "◈ \(message)", category: category, file: file, function: function, line: line)
+        log(.info, message: "📊 \(message)", category: category, file: file, function: function, line: line)
     }
     
     // MARK: - Private Methods

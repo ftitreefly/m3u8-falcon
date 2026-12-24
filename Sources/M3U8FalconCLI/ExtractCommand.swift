@@ -83,7 +83,7 @@ struct ExtractCommand: AsyncParsableCommand {
             throw ValidationError("Unsupported URL scheme: \(scheme). Only http/https are supported.")
         }
         
-        print("⌕  Starting M3U8 link extraction from: \(targetURL)")
+        print("🔍 Starting M3U8 link extraction from: \(targetURL)")
         
         // Ensure global dependencies are initialized
         await M3U8Falcon.initialize(verbose: false)
@@ -120,7 +120,7 @@ struct ExtractCommand: AsyncParsableCommand {
             displayResults(links, extractionTime: extractionTime)
             
         } catch {
-            print("✗ Extraction failed: \(error.localizedDescription)")
+            print("❌ Extraction failed: \(error.localizedDescription)")
             throw error
         }
     }
@@ -136,7 +136,7 @@ struct ExtractCommand: AsyncParsableCommand {
     /// 
     /// - Parameter registry: The extractor registry to display information from
     private func displayExtractorInfo(_ registry: M3U8ExtractorRegistryProtocol) {
-        print("◇ Registered Extractors:")
+        print("📋 Registered Extractors:")
         let extractors = registry.getRegisteredExtractors()
         
         for extractor in extractors {
@@ -164,8 +164,8 @@ struct ExtractCommand: AsyncParsableCommand {
     ///   - links: Array of extracted M3U8 links
     ///   - extractionTime: Time taken for the extraction process
     private func displayResults(_ links: [M3U8Link], extractionTime: TimeInterval) {
-        print("✓ Extraction completed in \(String(format: "%.2f", extractionTime))s")
-        print("◈ Found \(links.count) M3U8 link(s):")
+        print("✅ Extraction completed in \(String(format: "%.2f", extractionTime))s")
+        print("🔗 Found \(links.count) M3U8 link(s):")
         print()
         
         if links.isEmpty {

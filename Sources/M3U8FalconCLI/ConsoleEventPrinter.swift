@@ -65,7 +65,7 @@ final class ConsoleEventPrinter: @unchecked Sendable {
         case .variantSelected(let selection):
             guard verbose else { return }
             closeProgressLine()
-            out("▸ Selected variant \(selection.summary) (\(selection.quality.rawValue) of \(selection.availableVariants))\n")
+            out("🎚️  Selected variant \(selection.summary) (\(selection.quality.rawValue) of \(selection.availableVariants))\n")
 
         case .progress(let progress):
             printProgress(progress)
@@ -73,19 +73,19 @@ final class ConsoleEventPrinter: @unchecked Sendable {
         case .combining:
             guard verbose else { return }
             closeProgressLine()
-            out("⚙  Combining segments...\n")
+            out("⚙️  Combining segments...\n")
 
         case .warning(let message):
             closeProgressLine()
-            err("⚠  \(message)\n")
+            err("⚠️  \(message)\n")
 
         case .completed(let summary):
             closeProgressLine()
             let size = Self.formatBytes(summary.totalBytes)
             if summary.renamedBecauseExisting {
-                out("✓ File already exists, saved as \(summary.outputURL.path) | Size: \(size)\n")
+                out("✅ File already exists, saved as \(summary.outputURL.path) | Size: \(size)\n")
             } else {
-                out("✓ File saved as \(summary.outputURL.path) | Size: \(size)\n")
+                out("✅ File saved as \(summary.outputURL.path) | Size: \(size)\n")
             }
             if let timing = Self.timingLine(for: summary) {
                 out(timing + "\n")
@@ -122,7 +122,7 @@ final class ConsoleEventPrinter: @unchecked Sendable {
     static func progressLine(for progress: DownloadProgress) -> String {
         let percentage = String(format: "%.1f", progress.progress * 100)
         let speed = formatBytes(Int64(progress.downloadSpeed ?? 0))
-        return "⬇  \(progress.completedSegments)/\(progress.totalSegments) segments (\(percentage)%) | Speed: \(speed)/s"
+        return "📊 Starting download \(progress.completedSegments)/\(progress.totalSegments) segments (\(percentage)%) | Speed: \(speed)/s"
     }
 
     static func timingLine(for summary: DownloadSummary) -> String? {
@@ -130,7 +130,7 @@ final class ConsoleEventPrinter: @unchecked Sendable {
         guard total > 0 else { return nil }
         let downloadPct = Int((summary.downloadDuration / total * 100).rounded())
         let combinePct = Int((summary.combineDuration / total * 100).rounded())
-        return "⏱  Download: \(formatDuration(summary.downloadDuration)) (\(downloadPct)%)"
+        return "⏱️  Download: \(formatDuration(summary.downloadDuration)) (\(downloadPct)%)"
             + "  |  Combine: \(formatDuration(summary.combineDuration)) (\(combinePct)%)"
             + "  |  Total: \(formatDuration(total))"
     }

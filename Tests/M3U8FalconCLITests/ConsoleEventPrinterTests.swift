@@ -17,8 +17,8 @@ private final class Capture: @unchecked Sendable {
     private var _err = ""
     var out: String { lock.lock(); defer { lock.unlock() }; return _out }
     var err: String { lock.lock(); defer { lock.unlock() }; return _err }
-    func writeOut(_ s: String) { lock.lock(); _out += s; lock.unlock() }
-    func writeErr(_ s: String) { lock.lock(); _err += s; lock.unlock() }
+    func writeOut(_ text: String) { lock.lock(); _out += text; lock.unlock() }
+    func writeErr(_ text: String) { lock.lock(); _err += text; lock.unlock() }
 
     func printer(verbose: Bool = false, isTTY: Bool) -> ConsoleEventPrinter {
         ConsoleEventPrinter(verbose: verbose, isTTY: isTTY,
@@ -61,7 +61,7 @@ struct ConsoleEventPrinterTests {
         let lines = capture.out.split(separator: "\n")
         #expect(!capture.out.contains("\r"))
         #expect(lines.count == 11, "0 %...100 % in 10 % steps, got \(lines.count)")
-        #expect(lines.last?.hasPrefix("⬇  200/200 segments (100.0%)") == true)
+        #expect(lines.last?.hasPrefix("📊 Starting download 200/200 segments (100.0%)") == true)
     }
 
     @Test("Warnings go to stderr and close an open progress line")
@@ -71,7 +71,7 @@ struct ConsoleEventPrinterTests {
         printer.handle(progress(1, of: 4))
         printer.handle(.warning("no audio"))
 
-        #expect(capture.err == "⚠  no audio\n")
+        #expect(capture.err == "⚠️  no audio\n")
         #expect(capture.out.hasSuffix("\n"), "progress line is terminated before the warning")
     }
 
@@ -81,14 +81,14 @@ struct ConsoleEventPrinterTests {
         let printer = capture.printer(isTTY: false)
         printer.handle(.completed(summary()))
         #expect(capture.out == """
-        ✓ File saved as /tmp/out/video.mp4 | Size: 3 MB
-        ⏱  Download: 3.00s (75%)  |  Combine: 1.00s (25%)  |  Total: 4.00s
+        ✅ File saved as /tmp/out/video.mp4 | Size: 3 MB
+        ⏱️  Download: 3.00s (75%)  |  Combine: 1.00s (25%)  |  Total: 4.00s
 
         """)
 
         let renamed = Capture()
         renamed.printer(isTTY: false).handle(.completed(summary(renamed: true)))
-        #expect(renamed.out.hasPrefix("✓ File already exists, saved as /tmp/out/video.mp4"))
+        #expect(renamed.out.hasPrefix("✅ File already exists, saved as /tmp/out/video.mp4"))
     }
 
     @Test("Variant selection and combining are shown only in verbose mode")
@@ -106,6 +106,6 @@ struct ConsoleEventPrinterTests {
         let printer = loud.printer(verbose: true, isTTY: false)
         printer.handle(selection)
         printer.handle(.combining)
-        #expect(loud.out == "▸ Selected variant 1280x720 @ 3.00 Mbps (highest of 3)\n⚙  Combining segments...\n")
+        #expect(loud.out == "🎚️  Selected variant 1280x720 @ 3.00 Mbps (highest of 3)\n⚙️  Combining segments...\n")
     }
 }
