@@ -58,16 +58,16 @@ yt-dlp -g url | m3u8-falcon
 m3u8-falcon <url> [-n name] [-o dir] [-q highest|lowest] [-m 1|2|3|<1-3><a-d>] [--keep-temp] [-H 'Name: value']... [--key hex] [--iv hex] [-v]
 ```
 
-| Option | Description |
-|--------|-------------|
-| `-n, --name` | Output file name (`.mp4`) |
-| `-o, --output` | Output directory (default: Downloads) |
-| `-q, --quality` | Variant from a master playlist: `highest` (default) or `lowest` |
-| `-m, --mode` | Presets `1` (`1a`), `2` (`2b`), `3` (`3c`), `transcode` (`3d`), or any `[1-3][a-d]` combination |
-| `--keep-temp` | Keep temporary segment directory (`master_file.m3u8`, `local_file.m3u8`, `local_file_reformatted.m3u8`, `decryption_key.key`, `file_list.txt`, segments) |
-| `-H, --header` | Extra HTTP header for all requests, including keys (repeatable) |
-| `--key`, `--iv` | Custom AES-128 key / IV (32 hex digits) |
-| `-v, --verbose` | Verbose output |
+| Short | Long | Description |
+|-------|------|-------------|
+| `-n` | `--name` | Output file name (`.mp4`) |
+| `-o` | `--output` | Output directory (default: Downloads) |
+| `-q` | `--quality` | Variant from a master playlist: `highest` (default) or `lowest` |
+| `-m` | `--mode` | Presets `1` (`1a`), `2` (`2b`), `3` (`3c`), `transcode` (`3d`), or any `[1-3][a-d]` combination |
+| — | `--keep-temp` | Keep temporary segment directory (`master_file.m3u8`, `local_file.m3u8`, `local_file_reformatted.m3u8`, `decryption_key.key`, `file_list.txt`, segments) |
+| `-H` | `--header` | Extra HTTP header for all requests, including keys (repeatable) |
+| — | `--key`, `--iv` | Custom AES-128 key / IV (32 hex digits) |
+| `-v` | `--verbose` | Verbose output |
 
 ### Pipeline Modes (`-m, --mode`: Download `1|2|3` × Combine `a|b|c|d`)
 

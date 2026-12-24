@@ -58,16 +58,16 @@ yt-dlp -g url | m3u8-falcon
 m3u8-falcon <url> [-n 名称] [-o 目录] [-q highest|lowest] [-m 1|2|3|<1-3><a-d>] [--keep-temp] [-H 'Name: value']... [--key 十六进制] [--iv 十六进制] [-v]
 ```
 
-| 选项 | 说明 |
-|------|------|
-| `-n, --name` | 输出文件名（`.mp4`） |
-| `-o, --output` | 输出目录（默认：下载文件夹） |
-| `-q, --quality` | 主播放列表的变体：`highest`（默认）或 `lowest` |
-| `-m, --mode` | 快捷预设 `1`（`1a`）、`2`（`2b`）、`3`（`3c`）、`transcode`（`3d`），或任意 `[1-3][a-d]` 组合 |
-| `--keep-temp` | 保留临时工作目录（含 `master_file.m3u8`、`local_file.m3u8`、`local_file_reformatted.m3u8`、`decryption_key.key`、`file_list.txt` 及全部分片） |
-| `-H, --header` | 附加到所有请求（含密钥）的 HTTP 头，可重复 |
-| `--key`、`--iv` | 自定义 AES-128 密钥 / IV（32 位十六进制） |
-| `-v, --verbose` | 详细输出 |
+| 短选项 | 长选项 | 说明 |
+|--------|--------|------|
+| `-n` | `--name` | 输出文件名（`.mp4`） |
+| `-o` | `--output` | 输出目录（默认：下载文件夹） |
+| `-q` | `--quality` | 主播放列表的变体：`highest`（默认）或 `lowest` |
+| `-m` | `--mode` | 快捷预设 `1`（`1a`）、`2`（`2b`）、`3`（`3c`）、`transcode`（`3d`），或任意 `[1-3][a-d]` 组合 |
+| — | `--keep-temp` | 保留临时工作目录（含 `master_file.m3u8`、`local_file.m3u8`、`local_file_reformatted.m3u8`、`decryption_key.key`、`file_list.txt` 及全部分片） |
+| `-H` | `--header` | 附加到所有请求（含密钥）的 HTTP 头，可重复 |
+| — | `--key`、`--iv` | 自定义 AES-128 密钥 / IV（32 位十六进制） |
+| `-v` | `--verbose` | 详细输出 |
 
 ### 下载与合成组合模式（`-m, --mode`：下载 `1|2|3` × 合成 `a|b|c|d`）
 
