@@ -16,7 +16,8 @@ A Swift 6 library and CLI for downloading, parsing and converting HLS (M3U8) str
 ## ✨ Features
 
 - 🚀 **Concurrent downloads** with retries (honours `Retry-After`), timeouts and real cancellation, including of a running FFmpeg
-- 🎚️ **Master playlists**: picks the highest (or lowest) bandwidth variant automatically
+- 🧩 **Composable `(1|2|3) × (a|b|c|d)` pipeline**: freely combine segment download strategies (`1` original filename, `2` sequential index naming, `3` disguised BMP/PNG/GIF header stripping) with FFmpeg combine strategies (`a` `.ts`/`.m4s` natural sort, `b` playlist-order copy, `c` enhanced remux + fallback, `d` forced H.264/AAC transcode)
+- 🎚️ **Master playlists**: picks the highest (or lowest) bandwidth variant automatically, downloads `#EXT-X-MAP` / `#EXT-X-BYTERANGE` media, and muxes separate audio renditions
 - 🔐 **AES-128**: decrypted in-process, with key rotation, explicit/sequence IVs and custom keys; SAMPLE-AES via FFmpeg
 - 🌐 **Custom headers** (Referer, Cookie, …) for playlists, segments and keys
 - 📡 **Events instead of printing**: progress, variant choice, warnings and a final summary
@@ -28,7 +29,7 @@ Install FFmpeg (`brew install ffmpeg`, `apt install ffmpeg`, `dnf install ffmpeg
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.0.0")
+    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.4.0")
 ]
 ```
 
@@ -46,12 +47,15 @@ Or from the command line:
 
 ```bash
 m3u8-falcon https://example.com/video.m3u8 -n my-video
+
+# Resolve a page URL with yt-dlp, then download the HLS stream
+yt-dlp -g url | m3u8-falcon
 ```
 
 ## 🖥️ CLI
 
 ```bash
-m3u8-falcon <url> [-n name] [-o dir] [-q highest|lowest] [-H 'Name: value']... [--key hex] [--iv hex] [-v]
+m3u8-falcon <url> [-n name] [-o dir] [-q highest|lowest] [-m 1|2|3|<1-3><a-d>] [--keep-temp] [-H 'Name: value']... [--key hex] [--iv hex] [-v]
 ```
 
 | Option | Description |
@@ -59,20 +63,49 @@ m3u8-falcon <url> [-n name] [-o dir] [-q highest|lowest] [-H 'Name: value']... [
 | `-n, --name` | Output file name (`.mp4`) |
 | `-o, --output` | Output directory (default: Downloads) |
 | `-q, --quality` | Variant from a master playlist: `highest` (default) or `lowest` |
+| `-m, --mode` | Presets `1` (`1a`), `2` (`2b`), `3` (`3c`), `transcode` (`3d`), or any `[1-3][a-d]` combination |
+| `--keep-temp` | Keep temporary segment directory (`master_file.m3u8`, `local_file.m3u8`, `local_file_reformatted.m3u8`, `decryption_key.key`, `file_list.txt`, segments) |
 | `-H, --header` | Extra HTTP header for all requests, including keys (repeatable) |
 | `--key`, `--iv` | Custom AES-128 key / IV (32 hex digits) |
 | `-v, --verbose` | Verbose output |
 
+### Pipeline Modes (`-m, --mode`: Download `1|2|3` × Combine `a|b|c|d`)
+
+`-m` accepts quick presets (`1` = `1a`, `2` = `2b`, `3` = `3c`, `transcode` = `3d`) or any two-part code (`1b`, `2c`, `3b`, `3d`, `2+c`, …):
+
+| Download (`1..3`) | Behavior | Combine (`a..d`) | Behavior |
+|-------------------|----------|------------------|----------|
+| **`1`** (`original`) | Keep remote filename (`url.lastPathComponent`) | **`a`** (`natural`) | Scan `.ts`/`.m4s` files in natural filename order + lossless `-c copy` |
+| **`2`** (`sequential`) | Rename sequentially (`segment_000000.ts`, normalizing missing/non-media extensions) | **`b`** (`playlist`) | Combine strictly in M3U8 playlist order + lossless `-c copy` |
+| **`3`** (`sanitized`) | `2` + strip disguised BMP/PNG/GIF/JPEG prefixes ahead of MPEG-TS packets | **`c`** (`smart`) | Playlist order + enhanced FFmpeg remux (`timed_id3` filtering, timestamp repair) + H.264/AAC fallback |
+| | | **`d`** (`transcode`) | Playlist order + forced unified H.264/AAC re-encoding (for ad-stitched / multi-resolution streams) |
+
+Common combinations:
+- `1` / `1a` *(default)*: standard numbered `.ts` playlists
+- `2` / `2b`: extensionless or non-numbered UUID segments (`3476b235…`)
+- `3` / `3c`: image-CDN disguised TS streams (1×1 BMP/PNG/GIF header) or streams with `timed_id3` / broken timestamps
+- `1b`: keep original remote filenames (even without `.ts`) while combining in M3U8 playlist order
+- `3b`: strip disguised headers + strict lossless `-c copy` only (fail fast instead of CPU re-encoding)
+- `3d` / `2d`: force H.264/AAC re-encoding for ad-inserted streams with mid-playlist codec/resolution changes
+
 ```bash
+# Preset 2 (2b): extensionless or non-numbered UUID segments
+m3u8-falcon https://example.com/video.m3u8 --mode 2
+
+# Preset 3 (3c): BMP/PNG-disguised TS segments + enhanced FFmpeg remux
+m3u8-falcon https://example.com/video.m3u8 --mode 3 --keep-temp
+
+# Custom combinations: 1b (original names + playlist order), 3b (strip header + copy only), 3d (strip + transcode)
+m3u8-falcon https://example.com/video.m3u8 -m 1b --keep-temp
+m3u8-falcon https://example.com/video.m3u8 -m 3d
+
 # Sites that check Referer/Cookie
 m3u8-falcon https://example.com/video.m3u8 -H "Referer: https://example.com/" -H "Cookie: session=abc"
 
 # URL from stdin, or a local playlist (~ and file:// supported)
 echo "https://example.com/video.m3u8" | m3u8-falcon -n piped
+yt-dlp -g url | m3u8-falcon
 m3u8-falcon ~/playlist.m3u8 -n local
-
-# Find M3U8 links in a web page
-m3u8-falcon extract "https://example.com/video-page"
 ```
 
 `download` is the default subcommand, so `m3u8-falcon <url>` equals `m3u8-falcon download <url>`.
@@ -100,9 +133,9 @@ The library never prints. Progress and results arrive as `DownloadEvent`s; logs 
 ```swift
 try await M3U8Falcon.download(url: videoURL, quality: .lowest) { event in
     switch event {
-    case .variantSelected(let v): print("variant:", v.summary)
-    case .progress(let p):        print("\(p.completedSegments)/\(p.totalSegments)")
-    case .completed(let s):       print("saved to", s.outputURL.path)
+    case .variantSelected(let variant): print("variant:", variant.summary)
+    case .progress(let progress):       print("\(progress.completedSegments)/\(progress.totalSegments)")
+    case .completed(let summary):       print("saved to", summary.outputURL.path)
     default: break
     }
 }
@@ -118,9 +151,37 @@ Logger.configure(.production())
 Logger.setOutputHandler { line in myLogger.info(line) }
 ```
 
+### Pipeline Modes (`DownloadMode`)
+
+Use presets (`.default` = `1a`, `.sequential` = `2b`, `.smart` = `3c`, `.transcode` = `3d`) or compose any `SegmentDownloadStrategy` × `SegmentCombineStrategy` pair:
+
+```swift
+// Preset 3c (.smart): strip disguised BMP/PNG/GIF headers + enhanced FFmpeg remux & fallback
+let summary = try await M3U8Falcon.download(
+    url: disguisedPlaylistURL,
+    name: "cdn-stream",
+    mode: .smart,
+    keepTempFiles: true // summary.tempDirectoryURL holds the retained temp path
+)
+
+// Custom combo 3b: strip disguised headers + strict lossless copy only (no transcode fallback)
+try await M3U8Falcon.download(
+    url: disguisedPlaylistURL,
+    name: "lossless-only",
+    mode: DownloadMode(download: .sanitized, combine: .playlist) // or DownloadMode(code: "3b")!
+)
+
+// Custom combo 2d: sequential index naming + forced H.264/AAC re-encoding
+try await M3U8Falcon.download(
+    url: adStitchedURL,
+    name: "unified",
+    mode: DownloadMode(download: .sequential, combine: .transcode)
+)
+```
+
 ### Encryption
 
-AES-128 streams are decrypted automatically: each key is fetched once (with your headers and retry policy), segments are decrypted in-process (CommonCrypto on Apple platforms, a portable implementation on Linux — use a release build there for full speed). DRM-only streams (e.g. FairPlay) fail with a clear error. To supply the key yourself:
+AES-128 streams are decrypted automatically: each key is fetched once (with your headers and retry policy), segments are decrypted in-process (CommonCrypto on Apple platforms, a portable implementation on Linux — use a release build there for full speed). Because decryption runs right after download (before disguised-header stripping and FFmpeg combining), custom `--key` / `--iv` works across all pipeline modes (`1a`–`3d`). DRM-only streams (e.g. FairPlay) fail with a clear error. To supply the key yourself:
 
 ```swift
 try await M3U8Falcon.download(

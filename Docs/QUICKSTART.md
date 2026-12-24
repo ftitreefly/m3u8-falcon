@@ -28,7 +28,7 @@ Add M3U8Falcon to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.0.0")
+    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.4.0")
 ]
 ```
 
@@ -47,7 +47,7 @@ Then add it to your target:
 
 1. In Xcode, go to **File** → **Add Package Dependencies...**
 2. Enter the repository URL: `https://github.com/ftitreefly/m3u8-falcon.git`
-3. Select the version (1.0.0 or later)
+3. Select the version (1.4.0 or later)
 4. Add `M3U8Falcon` to your target
 
 ## Basic Usage
@@ -109,6 +109,9 @@ m3u8-falcon https://example.com/video.m3u8 --name my-video
 # Download with verbose output
 m3u8-falcon https://example.com/video.m3u8 -v
 
+# Pipeline mode and temporary files
+m3u8-falcon https://example.com/video.m3u8 --mode 2 --keep-temp
+
 # Extract M3U8 links from a web page
 m3u8-falcon extract "https://example.com/video-page"
 
@@ -155,8 +158,10 @@ try await M3U8Falcon.download(
     url: URL(string: "https://example.com/encrypted-video.m3u8")!,
     savedDirectory: URL(fileURLWithPath: "~/Downloads/"),
     name: "encrypted-video",
-    customKey: "0123456789abcdef0123456789abcdef",
-    customIV: "0123456789abcdef0123456789abcdef"
+    strategy: .customAES128(
+        key: "0123456789abcdef0123456789abcdef",
+        iv: "0123456789abcdef0123456789abcdef"
+    )
 )
 ```
 
@@ -223,7 +228,7 @@ Now that you've got the basics working:
 
 1. **Read the [User Guide](USER_GUIDE.md)** for detailed usage instructions
 2. **Check the [API Reference](API_REFERENCE.md)** for complete API documentation
-3. **Explore [Advanced Features](../README.md#-advanced-usage)** for more capabilities
+3. **Explore [Library & CLI Usage](../README.md#-library)** for more capabilities
 4. **See [Developer Guide](DEVELOPER_GUIDE.md)** if you want to extend the library
 
 ## Troubleshooting

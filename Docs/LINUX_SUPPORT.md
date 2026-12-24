@@ -344,6 +344,6 @@ swift test --filter PerformanceOptimizedTests
 
 ---
 
-**Last Updated**: 2026-05-22
-**M3U8Falcon Version**: 1.3.2+
+**Last Updated**: 2026-12-24
+**M3U8Falcon Version**: 1.4.0+
 

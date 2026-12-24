@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-24
+
 ### Added
 - **Task Handles**: `TaskManagerProtocol.startTask(_:)` / `M3U8Falcon.startDownload(...)` return a `DownloadTaskHandle` (UUID `id`, `events` stream, `result()`, `cancel()`). A default implementation is provided for custom task managers.
 - **In-Process AES-128 Decryption**: Segments are decrypted right after download (CommonCrypto on Apple platforms, a portable table-based implementation elsewhere). Keys are fetched once each with the configured headers and retry policy; key rotation, `METHOD=NONE`, `KEYFORMAT` selection and media-sequence IVs follow RFC 8216. 16-byte keys and 32-character hex keys are accepted.
@@ -18,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EventsAndLoggingTests` and CLI `ConsoleEventPrinterTests` suites.
 - **`DIConfiguration.processTimeout`**: Maximum run time of one FFmpeg invocation (default 3600 s, `nil` = unlimited); `DefaultCommandExecutor(timeout:)`.
 - `ProcessLifecycleTests`, `NetworkPolicyTests` and `RegistryAndEncodingTests` suites.
-- **Master Playlist Support**: Master playlists are detected automatically; the highest-bandwidth variant is downloaded by default (`--quality lowest` / `DownloadQuality.lowest` picks the lowest). Variant URLs resolve relative to the master playlist, for both web and local sources. A warning is printed when the chosen variant uses a separate audio rendition (not downloaded yet).
+- **Master Playlist Support**: Master playlists are detected automatically; the highest-bandwidth variant is downloaded by default (`--quality lowest` / `DownloadQuality.lowest` picks the lowest). Variant URLs resolve relative to the master playlist, for both web and local sources. Separate audio renditions (`EXT-X-MEDIA` with `URI`) are downloaded and muxed with the selected video.
+- **Pipeline Modes**: `DownloadMode` orthogonally composes download strategies `1|2|3` (`original`, `sequential`, `sanitized` disguised BMP/PNG/GIF header stripping) with FFmpeg combine strategies `a|b|c|d` (`natural`, `playlist`, `smart` remux + fallback, `transcode`) via `-m/--mode` and `TaskRequest.mode` (presets `1` = `1a`, `2` = `2b`, `3` = `3c`, `transcode` = `3d`). `--keep-temp` / `keepTempFiles` retains the working directory (`master_file.m3u8`, `local_file.m3u8`, `local_file_reformatted.m3u8`, `decryption_key.key`, `file_list.txt`, segments) and reports its path in `DownloadSummary.tempDirectoryURL`.
+- **HLS Layout Tags**: `#EXT-X-MAP` initialization sections (including single-file implicit `BYTERANGE` and unencrypted `MAP` preceding encrypted segments) and `#EXT-X-BYTERANGE` sub-ranges are downloaded; shared byte-range resources are fetched once.
 - **`quality` Parameter**: `M3U8Falcon.download(..., quality:)`, `TaskRequest.quality` and CLI `-q/--quality`.
 - **Playlist Type Detection**: `M3U8Falcon.parse()` now returns `.master` for master playlists (previously they were parsed as empty media playlists).
 - `FFmpegInvocationTests` and `MasterPlaylistTests` suites.
@@ -27,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **AES-128 No Longer Decrypted by FFmpeg**: FFmpeg used to fetch keys itself (without the configured headers, so key servers often answered 403), replaced every key with the first one when a custom key was given (breaking key rotation), and read remote-controlled playlists with the `file` protocol enabled. FFmpeg is now only used for SAMPLE-AES.
 - **`createTask` Built on `startTask`**: Same blocking behavior, but cancelling the caller now cancels the download.
-- **The Library No Longer Prints**: Progress bars, "✓ File saved", timing summaries and variant/audio notices were printed to stdout from library code. They are now `DownloadEvent`s; the CLI renders them (`ConsoleEventPrinter`). Library users that relied on this output must pass an `onEvent` handler.
+- **The Library No Longer Prints**: Progress bars, "✅ File saved", timing summaries and variant/audio notices were printed to stdout from library code. They are now `DownloadEvent`s; the CLI renders them (`ConsoleEventPrinter`). Library users that relied on this output must pass an `onEvent` handler.
 - **Logs Go to stderr, Synchronously**: Log lines were printed asynchronously to stdout (last lines lost on exit, mixed with program output). They are now written synchronously to stderr; concurrent lines never interleave.
 - **Warnings Visible by Default**: `Logger.warning` was emitted at `.info` and hidden at the default `.error` level; warnings now show at `.error` ("errors and warnings") with a `WARN` label.
 - **Parser Diagnostics**: Debug-build `print`s in the parser were replaced by logging: skipped malformed tags are warnings, unsupported tags are `verbose`.
@@ -55,13 +59,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Optional `RESOLUTION`**: `#EXT-X-STREAM-INF` only requires `BANDWIDTH` (RFC 8216); audio-only variants are no longer dropped.
 - **Shared Temporary Directories**: `createTemporaryDirectory` never returns an existing directory anymore (names include a UUID and creation fails on collision). Concurrent downloads of the same URL started within the same millisecond previously shared — and deleted — one working directory.
 - **Concurrent Task Isolation**: Each download task now uses its own working directory instead of a shared actor property, so concurrent tasks no longer overwrite each other's temporary directory across suspension points.
-- **Segment File-Name Collisions**: Segments are saved under index-based names (`segment_000000.ts`, ...) instead of the remote `lastPathComponent`, so URLs like `video.ts?part=1` / `video.ts?part=2` no longer overwrite each other, and remote names cannot escape the working directory.
+- **Segment File-Name Collisions**: Sequential and sanitized modes save segments under index-based names (`segment_000000.ts`, ...). Default mode keeps the remote filename and fails with `pipelineModeMismatch` when two segments would share that name, instead of silently overwriting.
 - **CRLF / BOM Playlists**: The parser now accepts CRLF and CR line endings and a leading UTF-8 BOM; previously CRLF playlists lost every segment URI.
 - **Tags Between `#EXTINF` and URI**: Tags such as `#EXT-X-PROGRAM-DATE-TIME`, `#EXT-X-DISCONTINUITY` or `#EXT-X-KEY` placed between `#EXTINF` and its URI no longer replace the segment URI.
 - **Invalid Segment URIs**: Unresolvable segment URIs now raise `ProcessingError.invalidURL` instead of being silently dropped (which produced incomplete videos); unescaped spaces are percent-encoded.
 - **Temporary Directory Leak**: The working directory is now removed when a task fails, not only on success.
 - **Output File Overwrite / False Success**: When the output name is taken, `name_1`, `name_2`, ... are tried until a free name is found; copy failures are propagated instead of printing "File saved".
 - **Local Encrypted Playlists**: The local playlist used for decrypt+combine is now written for `.local` sources too, with relative key/init URIs made absolute.
+- **Local Segment Files**: `file://` and relative local segment URIs are copied from disk instead of being fetched through the HTTP client.
+- **SAMPLE-AES Keys and Combine Mode**: SAMPLE-AES keys are prefetched with the configured headers; FFmpeg decrypt+combine honors `DownloadMode`.
+- **Custom Key Rewrite**: `--key` / `.customAES128` rewrites encrypted `#EXT-X-KEY` lines and leaves `METHOD=NONE` unchanged.
+- **Task Handle Options**: `startTask` keeps `mode` and `keepTempFiles` when it wraps the request event handler.
+- **Disguised Headers & Dangling `#EXTINF`**: Smart/transcode combine refuses unstripped BMP/PNG/GIF prefixes so 1×1 disguise headers cannot be encoded into blank videos; sanitizer I/O errors are reported instead of ignored; dangling or consecutive `#EXTINF` tags no longer swallow following `#EXT-X-...` tags as segment URIs.
 - **DI Reconfiguration**: Calling `initialize(with:)` again now replaces cached singletons (configuration, network client, task manager) instead of silently keeping the first ones.
 - **Zero Concurrent Tasks**: `maxConcurrentTasks` is clamped to at least 1; with `maxConcurrentDownloads < 4` every task was previously rejected.
 - **Linux Build**: Added the missing `FoundationNetworking` import in `NetworkError.swift`.
@@ -142,7 +151,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Initial Release**: Core Swift 6 library & CLI engine for downloading, parsing, and combining M3U8 video segments using FFmpeg, equipped with dual-language document sets.
 
-[Unreleased]: https://github.com/ftitreefly/m3u8-falcon/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/ftitreefly/m3u8-falcon/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/ftitreefly/m3u8-falcon/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/ftitreefly/m3u8-falcon/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/ftitreefly/m3u8-falcon/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/ftitreefly/m3u8-falcon/compare/v1.2.5...v1.3.0

@@ -133,6 +133,10 @@ m3u8-falcon ~/Downloads/local-playlist.m3u8 --name local-video
 
 **Options:**
 - `--name <name>`: Custom filename for the output video
+- `-q, --quality`: Master-playlist variant, `highest` (default) or `lowest`
+- `-m, --mode`: Pipeline preset `1`/`2`/`3`/`transcode`, or any `[1-3][a-d]` combination
+- `--keep-temp`: Keep the temporary segment directory after the download
+- `-H, --header`: Extra HTTP header for playlists, segments and keys (repeatable)
 - `--key <key>`: Custom AES-128 decryption key (hex string)
 - `--iv <iv>`: Custom initialization vector (hex string)
 - `-v, --verbose`: Enable verbose output
@@ -171,16 +175,11 @@ try await M3U8Falcon.download(
     url: encryptedVideoURL,
     savedDirectory: outputDir,
     name: "encrypted-video",
-    customKey: "0123456789abcdef0123456789abcdef",
-    customIV: "0123456789abcdef0123456789abcdef"
+    strategy: .customAES128(
+        key: "0123456789abcdef0123456789abcdef",
+        iv: "0123456789abcdef0123456789abcdef"
+    )
 )
-
-// Method 2: Global configuration
-let config = DIConfiguration(
-    key: "0123456789abcdef0123456789abcdef",
-    iv: "0123456789abcdef0123456789abcdef"
-)
-await M3U8Falcon.initialize(with: config)
 ```
 
 **Key Format:**

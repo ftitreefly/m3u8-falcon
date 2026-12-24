@@ -133,6 +133,10 @@ m3u8-falcon ~/Downloads/local-playlist.m3u8 --name local-video
 
 **选项：**
 - `--name <name>`：输出视频的自定义文件名
+- `-q, --quality`：主播放列表清晰度，`highest`（默认）或 `lowest`
+- `-m, --mode`：流水线预设 `1`/`2`/`3`/`transcode`，或任意 `[1-3][a-d]` 组合
+- `--keep-temp`：下载结束后保留临时分片目录
+- `-H, --header`：为播放列表、分片和密钥附加 HTTP 头（可重复）
 - `--key <key>`：自定义 AES-128 解密密钥（十六进制字符串）
 - `--iv <iv>`：自定义初始化向量（十六进制字符串）
 - `-v, --verbose`：启用详细输出
@@ -171,16 +175,11 @@ try await M3U8Falcon.download(
     url: encryptedVideoURL,
     savedDirectory: outputDir,
     name: "encrypted-video",
-    customKey: "0123456789abcdef0123456789abcdef",
-    customIV: "0123456789abcdef0123456789abcdef"
+    strategy: .customAES128(
+        key: "0123456789abcdef0123456789abcdef",
+        iv: "0123456789abcdef0123456789abcdef"
+    )
 )
-
-// 方法 2：全局配置
-let config = DIConfiguration(
-    key: "0123456789abcdef0123456789abcdef",
-    iv: "0123456789abcdef0123456789abcdef"
-)
-await M3U8Falcon.initialize(with: config)
 ```
 
 **密钥格式：**

@@ -345,6 +345,6 @@ swift test --filter PerformanceOptimizedTests
 
 ---
 
-**最后更新**：2026-05-22
-**M3U8Falcon 版本**：1.3.2+
+**最后更新**：2026-12-24
+**M3U8Falcon 版本**：1.4.0+
 

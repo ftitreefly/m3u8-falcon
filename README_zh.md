@@ -16,7 +16,8 @@
 ## ✨ 特性
 
 - 🚀 **并发下载**：自动重试（遵循 `Retry-After`）、超时控制，可真正取消（包括正在运行的 FFmpeg）
-- 🎚️ **主播放列表**：自动选择码率最高（或最低）的变体
+- 🧩 **正交可组合 `(1|2|3) × (a|b|c|d)` 管线**：下载策略（`1` 原文件名、`2` 按序号重命名、`3` 自动剥离 BMP/PNG/GIF 伪装头）与 FFmpeg 合成策略（`a` `.ts`/`.m4s` 自然排序、`b` 按列表顺序无损拼接、`c` 增强容错混流+转码兜底、`d` 强制统一重编码）可任意自由组合
+- 🎚️ **主播放列表**：自动选择码率最高（或最低）的变体，下载 `#EXT-X-MAP` / `#EXT-X-BYTERANGE` 媒体，并混流独立音轨
 - 🔐 **AES-128**：进程内解密，支持密钥轮换、显式/序列号 IV 和自定义密钥；SAMPLE-AES 交给 FFmpeg
 - 🌐 **自定义请求头**（Referer、Cookie 等），作用于列表、分片和密钥请求
 - 📡 **事件回调而非打印**：进度、变体选择、警告和最终结果
@@ -28,7 +29,7 @@
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.0.0")
+    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.4.0")
 ]
 ```
 
@@ -46,12 +47,15 @@ try await M3U8Falcon.download(
 
 ```bash
 m3u8-falcon https://example.com/video.m3u8 -n my-video
+
+# 用 yt-dlp 解析页面地址，再下载 HLS 流
+yt-dlp -g url | m3u8-falcon
 ```
 
 ## 🖥️ 命令行
 
 ```bash
-m3u8-falcon <url> [-n 名称] [-o 目录] [-q highest|lowest] [-H 'Name: value']... [--key 十六进制] [--iv 十六进制] [-v]
+m3u8-falcon <url> [-n 名称] [-o 目录] [-q highest|lowest] [-m 1|2|3|<1-3><a-d>] [--keep-temp] [-H 'Name: value']... [--key 十六进制] [--iv 十六进制] [-v]
 ```
 
 | 选项 | 说明 |
@@ -59,20 +63,49 @@ m3u8-falcon <url> [-n 名称] [-o 目录] [-q highest|lowest] [-H 'Name: value']
 | `-n, --name` | 输出文件名（`.mp4`） |
 | `-o, --output` | 输出目录（默认：下载文件夹） |
 | `-q, --quality` | 主播放列表的变体：`highest`（默认）或 `lowest` |
+| `-m, --mode` | 快捷预设 `1`（`1a`）、`2`（`2b`）、`3`（`3c`）、`transcode`（`3d`），或任意 `[1-3][a-d]` 组合 |
+| `--keep-temp` | 保留临时工作目录（含 `master_file.m3u8`、`local_file.m3u8`、`local_file_reformatted.m3u8`、`decryption_key.key`、`file_list.txt` 及全部分片） |
 | `-H, --header` | 附加到所有请求（含密钥）的 HTTP 头，可重复 |
 | `--key`、`--iv` | 自定义 AES-128 密钥 / IV（32 位十六进制） |
 | `-v, --verbose` | 详细输出 |
 
+### 下载与合成组合模式（`-m, --mode`：下载 `1|2|3` × 合成 `a|b|c|d`）
+
+`-m` 既支持单数字快捷预设（`1` = `1a`、`2` = `2b`、`3` = `3c`、`transcode` = `3d`），也支持任意双字符自由组合（如 `1b`、`2c`、`3b`、`3d`、`2+c`）：
+
+| 下载维度（`1..3`） | 行为说明 | 合成维度（`a..d`） | 行为说明 |
+|-------------------|----------|-------------------|----------|
+| **`1`** (`original`) | 保留远程原始文件名（`url.lastPathComponent`） | **`a`** (`natural`) | 扫描目录内 `.ts`/`.m4s` 文件按自然文件名排序 + 标准 `-c copy` 无损拼接 |
+| **`2`** (`sequential`) | 按列表序号重命名为 `segment_000000.ts`（无后缀/非媒体后缀自动补 `.ts`） | **`b`** (`playlist`) | 严格按 M3U8 列表顺序（不限后缀）+ 标准 `-c copy` 无损拼接 |
+| **`3`** (`sanitized`) | 在 `2` 基础上自动检测并剥离 MPEG-TS 前的 BMP/PNG/GIF/JPEG 伪装头 | **`c`** (`smart`) | 列表顺序 + FFmpeg 增强容错混流（时间戳修复、剔除 `timed_id3` 数据轨）+ 失败自动回退 H.264/AAC 重编码 |
+| | | **`d`** (`transcode`) | 列表顺序 + 直接强制 H.264/AAC 统一重编码（解决插播广告/多分辨率分片拼接卡顿） |
+
+常用组合速查：
+- `1` / `1a` *（默认）*：标准带序号的 `.ts` 分片流
+- `2` / `2b`：无 `.ts` 后缀或无序号随机 UUID 分片（如 `3476b235…`）
+- `3` / `3c`：图床 CDN 伪装流（1×1 BMP/PNG/GIF 图片头包裹 TS）或含 `timed_id3`/异常时间戳的复杂流
+- `1b`：保留远程原始文件名（配合 `--keep-temp` 排查），同时按 M3U8 列表顺序合并
+- `3b`：剥离伪装头 + 仅允许无损 `-c copy`（编码不兼容时立即报错，不触发 CPU 重编码）
+- `3d` / `2d`：含贴片广告或分片编码参数突变的流，强制统一重编码确保播放流畅
+
 ```bash
+# 快捷预设 2 (2b)：无 .ts 后缀或无序号的随机 UUID 分片
+m3u8-falcon https://example.com/video.m3u8 --mode 2
+
+# 快捷预设 3 (3c)：剥离 BMP/PNG 伪装图片头 + FFmpeg 增强合成（并保留临时目录）
+m3u8-falcon https://example.com/video.m3u8 --mode 3 --keep-temp
+
+# 自由组合示例：1b（原文件名 + 列表顺序合并）、3b（去伪装头 + 仅无损 copy）、3d（去伪装头 + 强制重编码）
+m3u8-falcon https://example.com/video.m3u8 -m 1b --keep-temp
+m3u8-falcon https://example.com/video.m3u8 -m 3d
+
 # 需要 Referer/Cookie 的站点
 m3u8-falcon https://example.com/video.m3u8 -H "Referer: https://example.com/" -H "Cookie: session=abc"
 
 # 从标准输入读取 URL，或使用本地播放列表（支持 ~ 和 file://）
 echo "https://example.com/video.m3u8" | m3u8-falcon -n piped
+yt-dlp -g url | m3u8-falcon
 m3u8-falcon ~/playlist.m3u8 -n local
-
-# 从网页中提取 M3U8 链接
-m3u8-falcon extract "https://example.com/video-page"
 ```
 
 `download` 是默认子命令，`m3u8-falcon <url>` 等同于 `m3u8-falcon download <url>`。
@@ -100,9 +133,9 @@ await M3U8Falcon.initialize(with: config)
 ```swift
 try await M3U8Falcon.download(url: videoURL, quality: .lowest) { event in
     switch event {
-    case .variantSelected(let v): print("变体:", v.summary)
-    case .progress(let p):        print("\(p.completedSegments)/\(p.totalSegments)")
-    case .completed(let s):       print("已保存到", s.outputURL.path)
+    case .variantSelected(let variant): print("变体:", variant.summary)
+    case .progress(let progress):       print("\(progress.completedSegments)/\(progress.totalSegments)")
+    case .completed(let summary):       print("已保存到", summary.outputURL.path)
     default: break
     }
 }
@@ -118,9 +151,37 @@ Logger.configure(.production())
 Logger.setOutputHandler { line in myLogger.info(line) }
 ```
 
+### 下载与合成组合模式（`DownloadMode`）
+
+既可直接使用预设（`.default` = `1a`、`.sequential` = `2b`、`.smart` = `3c`、`.transcode` = `3d`），也可通过 `SegmentDownloadStrategy` × `SegmentCombineStrategy` 自由组合：
+
+```swift
+// 预设 3c（.smart）：自动剥离 BMP/PNG/GIF 伪装头 + FFmpeg 增强混流与转码兜底
+let summary = try await M3U8Falcon.download(
+    url: disguisedPlaylistURL,
+    name: "cdn-stream",
+    mode: .smart,
+    keepTempFiles: true // summary.tempDirectoryURL 返回保留的临时目录路径
+)
+
+// 自由组合 3b：剥离伪装头 + 仅无损 copy（禁止转码兜底）
+try await M3U8Falcon.download(
+    url: disguisedPlaylistURL,
+    name: "lossless-only",
+    mode: DownloadMode(download: .sanitized, combine: .playlist) // 或 DownloadMode(code: "3b")!
+)
+
+// 自由组合 2d：按序号重命名 + 强制 H.264/AAC 统一重编码
+try await M3U8Falcon.download(
+    url: adStitchedURL,
+    name: "unified",
+    mode: DownloadMode(download: .sequential, combine: .transcode)
+)
+```
+
 ### 加密
 
-AES-128 流会自动解密：每个密钥只下载一次（使用相同的请求头和重试策略），分片在进程内解密（Apple 平台用 CommonCrypto，Linux 用可移植实现，Linux 上请使用 release 构建以获得完整速度）。只提供 DRM（如 FairPlay）的流会给出明确错误。也可以自行提供密钥：
+AES-128 流会自动解密：每个密钥只下载一次（使用相同的请求头和重试策略），分片在进程内解密（Apple 平台用 CommonCrypto，Linux 用可移植实现，Linux 上请使用 release 构建以获得完整速度）。由于解密在下载落地后立即执行（早于伪装头剥离与 FFmpeg 合成），自定义 `--key` / `--iv` 对全部 `1a`–`3d` 管线模式均适用。只提供 DRM（如 FairPlay）的流会给出明确错误。也可以自行提供密钥：
 
 ```swift
 try await M3U8Falcon.download(

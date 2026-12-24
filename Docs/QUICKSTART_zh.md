@@ -28,7 +28,7 @@ ffmpeg -version
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.0.0")
+    .package(url: "https://github.com/ftitreefly/m3u8-falcon.git", from: "1.4.0")
 ]
 ```
 
@@ -47,7 +47,7 @@ dependencies: [
 
 1. 在 Xcode 中，转到 **File** → **Add Package Dependencies...**
 2. 输入仓库 URL：`https://github.com/ftitreefly/m3u8-falcon.git`
-3. 选择版本（1.0.0 或更高）
+3. 选择版本（1.4.0 或更高）
 4. 将 `M3U8Falcon` 添加到您的目标
 
 ## 基础使用
@@ -109,6 +109,9 @@ m3u8-falcon https://example.com/video.m3u8 --name my-video
 # 使用详细输出下载
 m3u8-falcon https://example.com/video.m3u8 -v
 
+# 指定流水线模式并保留临时文件
+m3u8-falcon https://example.com/video.m3u8 --mode 2 --keep-temp
+
 # 从网页提取 M3U8 链接
 m3u8-falcon extract "https://example.com/video-page"
 
@@ -155,8 +158,10 @@ try await M3U8Falcon.download(
     url: URL(string: "https://example.com/encrypted-video.m3u8")!,
     savedDirectory: URL(fileURLWithPath: "~/Downloads/"),
     name: "encrypted-video",
-    customKey: "0123456789abcdef0123456789abcdef",
-    customIV: "0123456789abcdef0123456789abcdef"
+    strategy: .customAES128(
+        key: "0123456789abcdef0123456789abcdef",
+        iv: "0123456789abcdef0123456789abcdef"
+    )
 )
 ```
 
@@ -223,7 +228,7 @@ do {
 
 1. **阅读[用户指南](USER_GUIDE_zh.md)**了解详细使用说明
 2. **查看[API 参考](API_REFERENCE.md)**获取完整 API 文档
-3. **探索[高级功能](../README_zh.md#-高级用法)**了解更多功能
+3. **探索[库与命令行用法](../README_zh.md#-库的使用)**了解更多功能
 4. **查看[开发者指南](DEVELOPER_GUIDE_zh.md)**如果您想扩展库
 
 ## 故障排除
