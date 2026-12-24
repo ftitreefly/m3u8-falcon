@@ -89,6 +89,18 @@ struct ConsoleEventPrinterTests {
         let renamed = Capture()
         renamed.printer(isTTY: false).handle(.completed(summary(renamed: true)))
         #expect(renamed.out.hasPrefix("✅ File already exists, saved as /tmp/out/video.mp4"))
+
+        let kept = Capture()
+        kept.printer(isTTY: false).handle(.completed(DownloadSummary(
+            outputURL: URL(fileURLWithPath: "/tmp/out/video.mp4"),
+            renamedBecauseExisting: false,
+            totalBytes: 1024,
+            segmentCount: 1,
+            downloadDuration: 1,
+            combineDuration: 1,
+            tempDirectoryURL: URL(fileURLWithPath: "/tmp/work/m3u8_temp")
+        )))
+        #expect(kept.out.contains("📁 Temporary files kept at /tmp/work/m3u8_temp\n"))
     }
 
     @Test("Variant selection and combining are shown only in verbose mode")
@@ -107,5 +119,62 @@ struct ConsoleEventPrinterTests {
         printer.handle(selection)
         printer.handle(.combining)
         #expect(loud.out == "🎚️  Selected variant 1280x720 @ 3.00 Mbps (highest of 3)\n⚙️  Combining segments...\n")
+    }
+}
+
+@Suite("DownloadCommand argument parsing")
+struct DownloadCommandArgumentTests {
+
+    @Test("Defaults to mode .default and keepTemp false")
+    func defaults() throws {
+        let command = try DownloadCommand.parse(["https://example.com/index.m3u8"])
+        #expect(command.mode == .default)
+        #expect(command.keepTemp == false)
+    }
+
+    @Test("Parses --mode default/1/sequential/2 and --keep-temp")
+    func modeAndKeepTempParsing() throws {
+        let m1 = try DownloadCommand.parse(["https://example.com/a.m3u8", "--mode", "1"])
+        #expect(m1.mode == .default)
+
+        let mDefault = try DownloadCommand.parse(["https://example.com/a.m3u8", "--mode", "default"])
+        #expect(mDefault.mode == .default)
+
+        let m2 = try DownloadCommand.parse(["https://example.com/a.m3u8", "--mode", "2", "--keep-temp"])
+        #expect(m2.mode == .sequential)
+        #expect(m2.keepTemp == true)
+
+        let mSeq = try DownloadCommand.parse(["https://example.com/a.m3u8", "-m", "sequential"])
+        #expect(mSeq.mode == .sequential)
+
+        let m3 = try DownloadCommand.parse(["https://example.com/a.m3u8", "--mode", "3"])
+        #expect(m3.mode == .smart)
+
+        let mSmart = try DownloadCommand.parse(["https://example.com/a.m3u8", "-m", "smart"])
+        #expect(mSmart.mode == .smart)
+
+        let mEnhanced = try DownloadCommand.parse(["https://example.com/a.m3u8", "--mode", "enhanced"])
+        #expect(mEnhanced.mode == .smart)
+
+        let mTranscode = try DownloadCommand.parse(["https://example.com/a.m3u8", "--mode", "transcode"])
+        #expect(mTranscode.mode == .transcode)
+        #expect(mTranscode.mode.code == "3d")
+
+        // Verify all 12 orthogonal [1-3][a-d] combinations + separator forms (2+c, 3-b, uppercase 3D)
+        #expect(DownloadMode.allCombinations.count == 12)
+        for combo in DownloadMode.allCombinations {
+            let parsed = try DownloadCommand.parse(["https://example.com/a.m3u8", "-m", combo.code])
+            #expect(parsed.mode == combo)
+            let upper = try DownloadCommand.parse(["https://example.com/a.m3u8", "-m", combo.code.uppercased()])
+            #expect(upper.mode == combo)
+        }
+        #expect(try DownloadCommand.parse(["https://example.com/a.m3u8", "-m", "2+c"]).mode == DownloadMode(download: .sequential, combine: .smart))
+        #expect(try DownloadCommand.parse(["https://example.com/a.m3u8", "-m", "3-b"]).mode == DownloadMode(download: .sanitized, combine: .playlist))
+
+        for bad in ["invalid", "4a", "0b", "2e", "aa", "12"] {
+            #expect(throws: (any Error).self) {
+                _ = try DownloadCommand.parse(["https://example.com/a.m3u8", "--mode", bad])
+            }
+        }
     }
 }

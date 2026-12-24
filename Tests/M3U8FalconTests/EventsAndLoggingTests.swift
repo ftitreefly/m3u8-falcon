@@ -24,8 +24,16 @@ private final class EventRecorder: @unchecked Sendable {
 
 private struct ConcatProcessor: VideoProcessorProtocol {
     func combineSegments(in directory: URL, outputFile: URL, segmentOrder: [String]?) async throws {
+        let files: [URL]
+        if let segmentOrder, !segmentOrder.isEmpty {
+            files = segmentOrder.map { directory.appendingPathComponent($0) }
+        } else {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension.lowercased() == "ts" }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
         var data = Data()
-        for name in segmentOrder ?? [] { data.append(try Data(contentsOf: directory.appendingPathComponent(name))) }
+        for file in files { data.append(try Data(contentsOf: file)) }
         try data.write(to: outputFile)
     }
     func decryptSegment(at url: URL, to outputURL: URL, keyURL: URL?) async throws {}
@@ -44,9 +52,9 @@ private func makeManager(_ network: MockNetworkClient) -> DefaultTaskManager {
 
 private func registerMedia(_ network: MockNetworkClient, base: String, segments: Int) {
     var lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:4"]
-    for i in 0..<segments {
-        lines += ["#EXTINF:4,", "s\(i).ts"]
-        network.registerSuccess(url: URL(string: base + "s\(i).ts")!, data: Data(repeating: UInt8(i), count: 100))
+    for idx in 0..<segments {
+        lines += ["#EXTINF:4,", "s\(idx).ts"]
+        network.registerSuccess(url: URL(string: base + "s\(idx).ts")!, data: Data(repeating: UInt8(idx), count: 100))
     }
     network.registerSuccess(url: URL(string: base + "index.m3u8")!, data: Data(lines.joined(separator: "\n").utf8))
 }
@@ -74,7 +82,7 @@ struct DownloadEventTests {
 
         let events = recorder.events
         let progress = events.compactMap { event -> DownloadProgress? in
-            if case .progress(let p) = event { return p } else { return nil }
+            if case .progress(let prog) = event { return prog } else { return nil }
         }
         #expect(progress.map(\.completedSegments) == [1, 2, 3, 4, 5])
         #expect(progress.allSatisfy { $0.totalSegments == 5 })
@@ -112,7 +120,7 @@ struct DownloadEventTests {
         #expect(summary.outputURL.lastPathComponent == "clip_1.mp4")
     }
 
-    @Test("Variant selection and separate-audio warning are reported")
+    @Test("Variant selection is reported and separate audio is muxed into the output")
     func masterEvents() async throws {
         let network = MockNetworkClient()
         network.registerSuccess(url: URL(string: "https://ev.test/m/master.m3u8")!, data: Data("""
@@ -124,6 +132,7 @@ struct DownloadEventTests {
         high/index.m3u8
         """.utf8))
         registerMedia(network, base: "https://ev.test/m/high/", segments: 2)
+        registerMedia(network, base: "https://ev.test/m/audio/", segments: 1)
         let output = try outputDirectory()
         defer { try? FileManager.default.removeItem(at: output) }
         let recorder = EventRecorder()
@@ -143,8 +152,10 @@ struct DownloadEventTests {
         let warnings = events.compactMap { event -> String? in
             if case .warning(let message) = event { return message } else { return nil }
         }
-        #expect(warnings.count == 1)
-        #expect(warnings.first?.contains("separate audio rendition") == true)
+        #expect(warnings.isEmpty)
+        let combined = try Data(contentsOf: output.appendingPathComponent("master.mp4"))
+        #expect(combined.starts(with: Data(repeating: 0, count: 100) + Data(repeating: 1, count: 100)))
+        #expect(combined.suffix(100) == Data(repeating: 0, count: 100), "separate audio bytes must be muxed after video")
     }
 
     @Test("Without a handler nothing is reported and the download still works")
@@ -228,8 +239,8 @@ struct LoggerTests {
         await withTaskGroup(of: Void.self) { group in
             for worker in 0..<8 {
                 group.addTask {
-                    for i in 0..<100 {
-                        Logger.log(.error, "\(marker) w\(worker) i\(i) end", category: .general, with: .production())
+                    for idx in 0..<100 {
+                        Logger.log(.error, "\(marker) w\(worker) i\(idx) end", category: .general, with: .production())
                     }
                 }
             }

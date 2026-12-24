@@ -204,6 +204,241 @@ final class CombineTests {
         #expect(zRange.lowerBound < aRange.lowerBound, "Playlist order should place z-part before a-part")
     }
 
+    /// Test that default combine mode (no segmentOrder) scans only .ts/.m4s files and rejects extensionless directories
+    @Test("Default combine mode scans only .ts/.m4s files and rejects extensionless-only directories")
+    func defaultCombineModeScansOnlyTSFiles() async throws {
+        let segmentsDirectory = tempDirectory.appendingPathComponent("extensionless_only")
+        try fileSystem.createDirectory(at: segmentsDirectory, withIntermediateDirectories: true)
+
+        let segmentData = M3U8TestFixtures.mediaSegments[M3U8TestFixtures.segment0URL]!
+        try segmentData.write(to: segmentsDirectory.appendingPathComponent("3476b235b6814f2ca9b155b4b8606fe7"))
+        try segmentData.write(to: segmentsDirectory.appendingPathComponent("00bc7d8a24154bedbef8bb2bcd321b27"))
+
+        let outputFile = segmentsDirectory.appendingPathComponent("combined_noext.mp4")
+        let processor = DefaultVideoProcessor(
+            commandExecutor: NoopCommandExecutor(),
+            configuration: DIConfiguration(ffmpegPath: "/fake/ffmpeg"),
+            fileSystem: fileSystem
+        )
+
+        do {
+            try await processor.combineSegments(in: segmentsDirectory, outputFile: outputFile)
+            Issue.record("Default combine mode (segmentOrder == nil) should reject extensionless files")
+        } catch let error as ProcessingError {
+            #expect(error.code == 4008)
+        }
+    }
+
+    /// End-to-end test with real FFmpeg for extensionless, non-numbered UUID segments (and trailing #EXTINF)
+    @Test("End-to-end download and FFmpeg combine for extensionless non-numbered UUID playlist")
+    func endToEndExtensionlessUUIDPlaylistWithFFmpeg() async throws {
+        guard let ffmpegPath = testEnv.configuration.ffmpegPath,
+              FileManager.default.isExecutableFile(atPath: ffmpegPath) else {
+            return
+        }
+
+        // Generate 2 real MPEG-TS segments using FFmpeg
+        let genDir = tempDirectory.appendingPathComponent("generated_ts")
+        try fileSystem.createDirectory(at: genDir, withIntermediateDirectories: true)
+        let executor = try testEnv.container.resolve(CommandExecutorProtocol.self)
+        let genResult = try await executor.executeWithResult(
+            command: ffmpegPath,
+            arguments: [
+                "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc=duration=2:size=160x120:rate=15",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                "-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-f", "segment", "-segment_time", "1",
+                genDir.appendingPathComponent("seg_%d.ts").path
+            ],
+            workingDirectory: genDir.path
+        )
+        guard genResult.isSuccess,
+              let seg0 = try? Data(contentsOf: genDir.appendingPathComponent("seg_0.ts")),
+              let seg1 = try? Data(contentsOf: genDir.appendingPathComponent("seg_1.ts")) else {
+            return
+        }
+
+        let network = MockNetworkClient()
+        let url0 = "https://uuid.example.test/media/3476b235b6814f2ca9b155b4b8606fe7"
+        let url1 = "https://uuid.example.test/media/00bc7d8a24154bedbef8bb2bcd321b27"
+        let playlistURL = URL(string: "https://uuid.example.test/vod.m3u8")!
+        let playlist = """
+        #EXTM3U
+        #EXT-X-TARGETDURATION:10
+        #EXT-X-ALLOW-CACHE:YES
+        #EXT-X-PLAYLIST-TYPE:VOD
+        #EXT-X-VERSION:3
+        #EXT-X-MEDIA-SEQUENCE:1
+        #EXTINF:1.000,
+        \(url0)
+        #EXTINF:1.000,
+        \(url1)
+        #EXTINF:1.000,
+        """
+        network.registerSuccess(url: playlistURL, data: Data(playlist.utf8))
+        network.registerSuccess(url: URL(string: url0)!, data: seg0)
+        network.registerSuccess(url: URL(string: url1)!, data: seg1)
+
+        let outDir = tempDirectory.appendingPathComponent("e2e_out")
+        try fileSystem.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let manager = DefaultTaskManager(
+            downloader: DefaultM3U8Downloader(
+                commandExecutor: NoopCommandExecutor(),
+                configuration: testEnv.configuration,
+                networkClient: network,
+                fileSystem: fileSystem
+            ),
+            parser: DefaultM3U8ParserService(),
+            processor: videoSystem,
+            fileSystem: fileSystem,
+            configuration: testEnv.configuration,
+            maxConcurrentTasks: 2,
+            networkClient: network,
+            logger: LoggerAdapter()
+        )
+
+        try await manager.createTask(TaskRequest(
+            url: playlistURL,
+            savedDirectory: outDir,
+            fileName: "combined-uuid",
+            method: .web,
+            mode: .sequential
+        ))
+
+        let finalMP4 = outDir.appendingPathComponent("combined-uuid.mp4")
+        #expect(fileSystem.fileExists(at: finalMP4), "Combined MP4 should exist")
+        let size = (try FileManager.default.attributesOfItem(atPath: finalMP4.path)[.size] as? UInt64) ?? 0
+        #expect(size > 0, "Combined MP4 should be non-empty")
+    }
+
+    /// End-to-end test with real FFmpeg for 58-byte 1x1 BMP disguised MPEG-TS segments (ibyteimg.com style)
+    @Test("Mode 3 (.smart) strips 1x1 BMP headers and combines disguised MPEG-TS segments with real FFmpeg")
+    func endToEndBMPDisguisedSegmentsWithSmartMode() async throws {
+        guard let ffmpegPath = testEnv.configuration.ffmpegPath,
+              FileManager.default.isExecutableFile(atPath: ffmpegPath) else {
+            return
+        }
+
+        // Generate 2 real MPEG-TS segments using FFmpeg
+        let genDir = tempDirectory.appendingPathComponent("bmp_disguised_gen")
+        try fileSystem.createDirectory(at: genDir, withIntermediateDirectories: true)
+        let executor = try testEnv.container.resolve(CommandExecutorProtocol.self)
+        let genResult = try await executor.executeWithResult(
+            command: ffmpegPath,
+            arguments: [
+                "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc=duration=2:size=160x120:rate=15",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+                "-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                "-f", "segment", "-segment_time", "1",
+                genDir.appendingPathComponent("seg_%d.ts").path
+            ],
+            workingDirectory: genDir.path
+        )
+        guard genResult.isSuccess,
+              let clean0 = try? Data(contentsOf: genDir.appendingPathComponent("seg_0.ts")),
+              let clean1 = try? Data(contentsOf: genDir.appendingPathComponent("seg_1.ts")) else {
+            return
+        }
+
+        // Exact 58-byte (0x3A) 1x1 24-bit BMP header observed on ibyteimg.com segments
+        let bmp1x1Header = Data(hexString:
+            "424d3a00000000000000360000002800" +
+            "00000100000001000000010018000000" +
+            "000004000000130b0000130b00000000" +
+            "00000000000000000000"
+        )!
+        #expect(bmp1x1Header.count == 58)
+
+        let disguised0 = bmp1x1Header + clean0
+        let disguised1 = bmp1x1Header + clean1
+
+        let network = MockNetworkClient()
+        let url0 = "https://uuid.example.test/media/3476b235b6814f2ca9b155b4b8606fe7"
+        let url1 = "https://uuid.example.test/media/00bc7d8a24154bedbef8bb2bcd321b27"
+        let playlistURL = URL(string: "https://uuid.example.test/bmp_vod.m3u8")!
+        let playlist = """
+        #EXTM3U
+        #EXT-X-TARGETDURATION:10
+        #EXT-X-PLAYLIST-TYPE:VOD
+        #EXT-X-VERSION:3
+        #EXT-X-MEDIA-SEQUENCE:1
+        #EXTINF:1.000,
+        \(url0)
+        #EXTINF:1.000,
+        \(url1)
+        #EXT-X-ENDLIST
+        """
+        network.registerSuccess(url: playlistURL, data: Data(playlist.utf8))
+        network.registerSuccess(url: URL(string: url0)!, data: disguised0)
+        network.registerSuccess(url: URL(string: url1)!, data: disguised1)
+
+        let outDir = tempDirectory.appendingPathComponent("bmp_out")
+        try fileSystem.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let manager = DefaultTaskManager(
+            downloader: DefaultM3U8Downloader(
+                commandExecutor: NoopCommandExecutor(),
+                configuration: testEnv.configuration,
+                networkClient: network,
+                fileSystem: fileSystem
+            ),
+            parser: DefaultM3U8ParserService(),
+            processor: videoSystem,
+            fileSystem: fileSystem,
+            configuration: testEnv.configuration,
+            maxConcurrentTasks: 2,
+            networkClient: network,
+            logger: LoggerAdapter()
+        )
+
+        // Mode 2 (.sequential) does not strip BMP header, so FFmpeg probes bmp and fails with 4016 suggesting --mode 3
+        do {
+            try await manager.createTask(TaskRequest(
+                url: playlistURL,
+                savedDirectory: outDir,
+                fileName: "mode2-bmp-fail",
+                method: .web,
+                mode: .sequential
+            ))
+            Issue.record("Expected Mode 2 without BMP stripping to fail in FFmpeg MP4 muxer")
+        } catch let error as ProcessingError {
+            #expect(error.code == 4016)
+            #expect(error.recoverySuggestion?.contains("--mode 3") == true)
+        }
+
+        // Mode 3 (.smart) strips the 58-byte BMP headers and remuxes cleanly into MP4
+        try await manager.createTask(TaskRequest(
+            url: playlistURL,
+            savedDirectory: outDir,
+            fileName: "mode3-bmp-ok",
+            method: .web,
+            mode: .smart
+        ))
+
+        let finalMP4 = outDir.appendingPathComponent("mode3-bmp-ok.mp4")
+        #expect(fileSystem.fileExists(at: finalMP4), "Mode 3 combined MP4 should exist")
+        let size = (try FileManager.default.attributesOfItem(atPath: finalMP4.path)[.size] as? UInt64) ?? 0
+        #expect(size > 1000, "Mode 3 combined MP4 should contain remuxed video+audio data")
+
+        // Combo 3d (.transcode) strips BMP headers and forces H.264/AAC re-encoding end to end
+        try await manager.createTask(TaskRequest(
+            url: playlistURL,
+            savedDirectory: outDir,
+            fileName: "mode3d-transcode-ok",
+            method: .web,
+            mode: .transcode
+        ))
+        let transcodedMP4 = outDir.appendingPathComponent("mode3d-transcode-ok.mp4")
+        #expect(fileSystem.fileExists(at: transcodedMP4), "Mode 3d transcoded MP4 should exist")
+        let transcodedSize = (try FileManager.default.attributesOfItem(atPath: transcodedMP4.path)[.size] as? UInt64) ?? 0
+        #expect(transcodedSize > 1000, "Mode 3d transcoded MP4 should contain encoded video+audio data")
+    }
+
     /// Test error handling with empty directory
     @Test("Error handling with empty directory")
     func errorHandlingEmptyDirectory() async throws {

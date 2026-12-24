@@ -147,6 +147,23 @@ struct FFmpegInvocationTests {
         expectWellFormed(try #require(executor.calls.first), output: output)
     }
 
+    @Test("SAMPLE-AES decrypt+combine honors smart combine flags")
+    func sampleAESHonorsCombineMode() async throws {
+        let executor = ScriptedCommandExecutor()
+        let dir = try makeWorkDir(withPlaylist: true, segments: ["segment_000000.ts"])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.mp4")
+
+        try await makeProcessor(executor).decryptAndCombineSegments(
+            in: dir, with: Constants.FileNames.localM3U8, outputFile: output, mode: .smart)
+
+        let args = try #require(executor.calls.first)
+        expectWellFormed(args, output: output)
+        #expect(args.contains("+genpts+igndts+discardcorrupt"))
+        #expect(args.contains("0:v?"))
+        #expect(args.contains("copy"))
+    }
+
     @Test("Decrypt single segment: -i precedes output, no hwaccel")
     func decryptSegmentArguments() async throws {
         let executor = ScriptedCommandExecutor()
@@ -238,5 +255,113 @@ struct FFmpegInvocationTests {
         let error = ProcessingError.commandFailed(command: "ffmpeg", exitCode: 1, output: "", error: long)
         #expect(error.message.hasSuffix("REAL ERROR"))
         #expect(error.message.count < 4_200)
+    }
+
+    @Test("Mode 3 (.smart) passes enhanced remux flags and falls back to transcode on stream-copy failure")
+    func smartModeEnhancedArgumentsAndTranscodeFallback() async throws {
+        let executor = ScriptedCommandExecutor(results: [
+            failure("Could not find tag for codec none in stream #0, codec not currently supported in container", code: 234),
+            CommandExecutionResult(stdout: "", stderr: "", exitCode: 0)
+        ])
+        let dir = try makeWorkDir(segments: ["segment_000000.ts"])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("smart.mp4")
+
+        try await makeProcessor(executor).combineSegments(
+            in: dir, outputFile: output, segmentOrder: ["segment_000000.ts"], mode: .smart
+        )
+
+        #expect(executor.calls.count == 2, "Pass 1 stream-copy + Pass 2 transcode fallback")
+        let pass1 = executor.calls[0]
+        let pass2 = executor.calls[1]
+        expectWellFormed(pass1, output: output)
+        expectWellFormed(pass2, output: output)
+        #expect(pass1.contains("+genpts+igndts+discardcorrupt"))
+        #expect(pass1.contains("-dn"))
+        #expect(pass1.contains("-sn"))
+        #expect(pass1.contains("0:v?"))
+        #expect(pass1.contains("0:a?"))
+        #expect(pass1.contains("copy"))
+        #expect(pass2.contains("libx264"))
+        #expect(pass2.contains("aac"))
+    }
+
+    @Test("Combo 2c refuses to transcode a 1x1 disguised BMP stream into a blank video")
+    func combo2cRefusesDisguisedImageTranscode() async throws {
+        let executor = ScriptedCommandExecutor(results: [
+            failure("Stream #0:0: Video: bmp\nCould not find tag for codec bmp in stream #0", code: 234)
+        ])
+        let dir = try makeWorkDir(segments: ["segment_000000.ts"])
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        await #expect(throws: ProcessingError.self) {
+            try await makeProcessor(executor).combineSegments(
+                in: dir,
+                outputFile: dir.appendingPathComponent("2c.mp4"),
+                segmentOrder: ["segment_000000.ts"],
+                mode: DownloadMode(download: .sequential, combine: .smart)
+            )
+        }
+        #expect(executor.calls.count == 1, "Must NOT run Pass 2 libx264 on unstripped BMP stream")
+    }
+
+    @Test("Combine strategy d (.transcode) runs libx264 directly and guards 2d against disguised BMP headers")
+    func transcodeStrategyDirectAndDisguisedGuard() async throws {
+        let executor = ScriptedCommandExecutor()
+        let dir = try makeWorkDir(segments: ["clean.ts"])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = dir.appendingPathComponent("2d_clean.mp4")
+
+        // 2d on clean segment invokes libx264 directly in a single pass
+        try await makeProcessor(executor).combineSegments(
+            in: dir,
+            outputFile: out,
+            segmentOrder: ["clean.ts"],
+            mode: DownloadMode(download: .sequential, combine: .transcode)
+        )
+        #expect(executor.calls.count == 1)
+        #expect(executor.calls[0].contains("libx264"))
+
+        // Write a 58-byte BMP header + 3 valid 188-byte TS packets into disguised.ts
+        let bmpHeader = Data(hexString:
+            "424d3a00000000000000360000002800" +
+            "00000100000001000000010018000000" +
+            "000004000000130b0000130b00000000" +
+            "00000000000000000000"
+        )!
+        var ts = Data()
+        for idx in 0..<4 {
+            var pkt = [UInt8](repeating: 0xFF, count: 188)
+            pkt[0] = 0x47; pkt[1] = 0x40; pkt[2] = UInt8(idx); pkt[3] = 0x10
+            ts.append(contentsOf: pkt)
+        }
+        try (bmpHeader + ts).write(to: dir.appendingPathComponent("disguised.ts"))
+
+        // 2d (download != .sanitized) rejects disguised BMP before running FFmpeg
+        let executor2d = ScriptedCommandExecutor()
+        do {
+            try await makeProcessor(executor2d).combineSegments(
+                in: dir,
+                outputFile: dir.appendingPathComponent("2d_bad.mp4"),
+                segmentOrder: ["disguised.ts"],
+                mode: DownloadMode(download: .sequential, combine: .transcode)
+            )
+            Issue.record("Expected 2d to reject unstripped disguised header")
+        } catch let error as ProcessingError {
+            #expect(error.message.contains("3d"))
+        }
+        #expect(executor2d.calls.isEmpty, "FFmpeg must not run when 2d detects disguised header")
+
+        // 3d (.transcode preset) strips the 58-byte BMP header and invokes libx264
+        let executor3d = ScriptedCommandExecutor()
+        try await makeProcessor(executor3d).combineSegments(
+            in: dir,
+            outputFile: dir.appendingPathComponent("3d_ok.mp4"),
+            segmentOrder: ["disguised.ts"],
+            mode: .transcode
+        )
+        #expect(executor3d.calls.count == 1)
+        #expect(executor3d.calls[0].contains("libx264"))
+        #expect(try Data(contentsOf: dir.appendingPathComponent("disguised.ts")) == ts)
     }
 }

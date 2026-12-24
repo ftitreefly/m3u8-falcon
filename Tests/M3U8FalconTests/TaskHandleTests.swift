@@ -19,8 +19,16 @@ private struct SlowProcessor: VideoProcessorProtocol {
     var delayNanoseconds: UInt64 = 0
     func combineSegments(in directory: URL, outputFile: URL, segmentOrder: [String]?) async throws {
         if delayNanoseconds > 0 { try await Task.sleep(nanoseconds: delayNanoseconds) }
+        let files: [URL]
+        if let segmentOrder, !segmentOrder.isEmpty {
+            files = segmentOrder.map { directory.appendingPathComponent($0) }
+        } else {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension.lowercased() == "ts" }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
         var data = Data()
-        for name in segmentOrder ?? [] { data.append(try Data(contentsOf: directory.appendingPathComponent(name))) }
+        for file in files { data.append(try Data(contentsOf: file)) }
         try data.write(to: outputFile)
     }
     func decryptSegment(at url: URL, to outputURL: URL, keyURL: URL?) async throws {}
@@ -231,12 +239,12 @@ struct TaskHandleTests {
         defer { try? FileManager.default.removeItem(at: output) }
         let manager = makeManager(network: network)
 
-        let a = await manager.startTask(request(url, output, name: "a"))
-        let b = await manager.startTask(request(url, output, name: "b"))
-        #expect(a.id != b.id)
-        _ = try await (a.result(), b.result())
-        #expect(await manager.getTaskStatus(for: a.id) != nil)
-        #expect(await manager.getTaskStatus(for: b.id) != nil)
+        let firstHandle = await manager.startTask(request(url, output, name: "a"))
+        let secondHandle = await manager.startTask(request(url, output, name: "b"))
+        #expect(firstHandle.id != secondHandle.id)
+        _ = try await (firstHandle.result(), secondHandle.result())
+        #expect(await manager.getTaskStatus(for: firstHandle.id) != nil)
+        #expect(await manager.getTaskStatus(for: secondHandle.id) != nil)
     }
 
     @Test("Only the most recent finished task records are kept")
@@ -248,8 +256,8 @@ struct TaskHandleTests {
         let manager = makeManager(network: network)
 
         var ids: [String] = []
-        for i in 0..<(DefaultTaskManager.maxRetainedFinishedTasks + 5) {
-            let handle = await manager.startTask(request(url, output, name: "r\(i)"))
+        for idx in 0..<(DefaultTaskManager.maxRetainedFinishedTasks + 5) {
+            let handle = await manager.startTask(request(url, output, name: "r\(idx)"))
             _ = try await handle.result()
             ids.append(handle.id)
         }
@@ -288,6 +296,21 @@ struct DefaultStartTaskTests {
         #expect(summary.outputURL.lastPathComponent == "minimal.mp4")
         #expect(streamed == 2)
         #expect(seen.count == 2, "the request's own handler still receives events")
+    }
+
+    @Test("replacingEventHandler keeps mode and keepTempFiles")
+    func replacingEventHandlerPreservesPipelineOptions() {
+        let request = TaskRequest(
+            url: URL(string: "https://x.test/a.m3u8")!,
+            savedDirectory: FileManager.default.temporaryDirectory,
+            method: .web,
+            mode: .smart,
+            keepTempFiles: true
+        )
+        let copy = request.replacingEventHandler { _ in }
+        #expect(copy.mode == .smart)
+        #expect(copy.keepTempFiles)
+        #expect(copy.eventHandler != nil)
     }
 }
 

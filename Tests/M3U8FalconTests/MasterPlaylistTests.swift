@@ -19,9 +19,17 @@ import enum M3U8Falcon.Method
 /// Concatenates segments in playlist order so tests can assert on the bytes.
 private struct ConcatProcessor: VideoProcessorProtocol {
     func combineSegments(in directory: URL, outputFile: URL, segmentOrder: [String]?) async throws {
+        let files: [URL]
+        if let segmentOrder, !segmentOrder.isEmpty {
+            files = segmentOrder.map { directory.appendingPathComponent($0) }
+        } else {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension.lowercased() == "ts" }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
         var data = Data()
-        for name in segmentOrder ?? [] {
-            data.append(try Data(contentsOf: directory.appendingPathComponent(name)))
+        for file in files {
+            data.append(try Data(contentsOf: file))
         }
         try data.write(to: outputFile)
     }

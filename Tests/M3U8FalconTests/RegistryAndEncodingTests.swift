@@ -71,7 +71,7 @@ struct ExtractorRegistryTests {
                 }
             }
         }
-        #expect(registry.getRegisteredExtractors().count > 0)
+        #expect(!registry.getRegisteredExtractors().isEmpty)
     }
 
     @Test("Domains match on label boundaries only")

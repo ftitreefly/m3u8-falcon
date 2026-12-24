@@ -38,8 +38,16 @@ private final class RecordingProcessor: VideoProcessorProtocol, @unchecked Senda
     var ffmpegDecryptCalled: Bool { lock.lock(); defer { lock.unlock() }; return _ffmpegDecryptCalled }
 
     func combineSegments(in directory: URL, outputFile: URL, segmentOrder: [String]?) async throws {
+        let files: [URL]
+        if let segmentOrder, !segmentOrder.isEmpty {
+            files = segmentOrder.map { directory.appendingPathComponent($0) }
+        } else {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension.lowercased() == "ts" }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        }
         var data = Data()
-        for name in segmentOrder ?? [] { data.append(try Data(contentsOf: directory.appendingPathComponent(name))) }
+        for file in files { data.append(try Data(contentsOf: file)) }
         try data.write(to: outputFile)
     }
     private func markCalled() { lock.lock(); _ffmpegDecryptCalled = true; lock.unlock() }
@@ -94,7 +102,7 @@ struct EncryptionPlanTests {
 
     @Test("IV defaults to the media sequence number")
     func sequenceIVs() throws {
-        let p = try plan("""
+        let parsedPlan = try plan("""
         #EXT-X-MEDIA-SEQUENCE:41
         #EXT-X-KEY:METHOD=AES-128,URI="k.bin"
         #EXTINF:4,
@@ -102,14 +110,14 @@ struct EncryptionPlanTests {
         #EXTINF:4,
         b.ts
         """)
-        #expect(p.segments.map { $0?.iv } == [EncryptionPlan.sequenceIV(41), EncryptionPlan.sequenceIV(42)])
-        #expect(p.segments.first??.key == .remote(URL(string: "https://cdn.test/hls/k.bin")!))
+        #expect(parsedPlan.segments.map { $0?.iv } == [EncryptionPlan.sequenceIV(41), EncryptionPlan.sequenceIV(42)])
+        #expect(parsedPlan.segments.first??.key == .remote(URL(string: "https://cdn.test/hls/k.bin")!))
         #expect(EncryptionPlan.sequenceIV(258) == hex("00000000000000000000000000000102"))
     }
 
     @Test("Explicit IV, key rotation and METHOD=NONE")
     func rotationAndNone() throws {
-        let p = try plan("""
+        let parsedPlan = try plan("""
         #EXT-X-KEY:METHOD=AES-128,URI="k1",IV=0x0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F
         #EXTINF:4,
         a.ts
@@ -120,25 +128,25 @@ struct EncryptionPlanTests {
         #EXTINF:4,
         c.ts
         """)
-        #expect(p.segments[0]?.iv == Data(repeating: 0x0f, count: 16))
-        #expect(p.segments[0]?.key == .remote(URL(string: "https://cdn.test/hls/k1")!))
-        #expect(p.segments[1]?.key == .remote(URL(string: "https://keys.test/k2")!))
-        #expect(p.segments[1]?.iv == EncryptionPlan.sequenceIV(1))
-        #expect(p.segments[2] == nil)
-        #expect(!p.requiresFFmpegDecryption)
+        #expect(parsedPlan.segments[0]?.iv == Data(repeating: 0x0f, count: 16))
+        #expect(parsedPlan.segments[0]?.key == .remote(URL(string: "https://cdn.test/hls/k1")!))
+        #expect(parsedPlan.segments[1]?.key == .remote(URL(string: "https://keys.test/k2")!))
+        #expect(parsedPlan.segments[1]?.iv == EncryptionPlan.sequenceIV(1))
+        #expect(parsedPlan.segments[2] == nil)
+        #expect(!parsedPlan.requiresFFmpegDecryption)
     }
 
     @Test("A key between #EXTINF and its URI applies to that segment")
     func keyBetweenExtinfAndURI() throws {
-        let p = try plan("""
+        let parsedPlan = try plan("""
         #EXTINF:4,
         clear.ts
         #EXTINF:4,
         #EXT-X-KEY:METHOD=AES-128,URI="k"
         secret.ts
         """)
-        #expect(p.segments[0] == nil)
-        #expect(p.segments[1] != nil)
+        #expect(parsedPlan.segments[0] == nil)
+        #expect(parsedPlan.segments[1] != nil)
     }
 
     @Test("Identity key format is chosen among DRM alternatives; DRM-only is rejected")
@@ -165,24 +173,26 @@ struct EncryptionPlanTests {
 
     @Test("SAMPLE-AES is left to FFmpeg")
     func sampleAES() throws {
-        let p = try plan("""
+        let parsedPlan = try plan("""
         #EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"
         #EXTINF:4,
         a.ts
         """)
-        #expect(p.requiresFFmpegDecryption)
-        #expect(p.segments == [nil])
+        #expect(parsedPlan.requiresFFmpegDecryption)
+        #expect(parsedPlan.segments == [nil])
+        #expect(parsedPlan.ffmpegKeys.count == 1)
+        #expect(parsedPlan.ffmpegKeys[0].key == .remote(URL(string: "https://cdn.test/hls/k")!))
     }
 
     @Test("User-supplied key and IV override the playlist")
     func customKey() throws {
-        let p = try plan("""
+        let parsedPlan = try plan("""
         #EXT-X-KEY:METHOD=AES-128,URI="k",IV=0x01
         #EXTINF:4,
         a.ts
         """, strategy: .customAES128(key: String(repeating: "ab", count: 16), iv: "0x" + String(repeating: "cd", count: 16)))
-        #expect(p.segments[0]?.key == .provided(Data(repeating: 0xab, count: 16)))
-        #expect(p.segments[0]?.iv == Data(repeating: 0xcd, count: 16))
+        #expect(parsedPlan.segments[0]?.key == .provided(Data(repeating: 0xab, count: 16)))
+        #expect(parsedPlan.segments[0]?.iv == Data(repeating: 0xcd, count: 16))
         let shortIV = try EncryptionPlan.parseIV("0x01")
         #expect(EncryptionPlan.sequenceIV(1) == shortIV, "short IVs are left-padded")
     }
@@ -331,9 +341,27 @@ struct EncryptedDownloadTests {
         #EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"
         #EXTINF:4,
         a.ts
-        """, segments: ["a.ts": Data("raw".utf8)], processor: processor)
+        """, segments: ["a.ts": Data("raw".utf8)], keys: ["k": key1], processor: processor)
         #expect(processor.ffmpegDecryptCalled)
         #expect(String(decoding: output, as: UTF8.self) == "ffmpeg")
+    }
+
+    @Test("SAMPLE-AES keys are fetched once with the configured headers")
+    func sampleAESPrefetchesKey() async throws {
+        let processor = RecordingProcessor()
+        let (_, network) = try await download("""
+        #EXTM3U
+        #EXT-X-TARGETDURATION:4
+        #EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"
+        #EXTINF:4,
+        a.ts
+        #EXTINF:4,
+        b.ts
+        """, segments: ["a.ts": Data("raw".utf8), "b.ts": Data("raw".utf8)], keys: ["k": key1], processor: processor)
+        let keyRequests = network.requests.filter { $0.url?.lastPathComponent == "k" }
+        #expect(keyRequests.count == 1)
+        #expect(keyRequests.first?.value(forHTTPHeaderField: "Referer") == "https://site.test/watch")
+        #expect(processor.ffmpegDecryptCalled)
     }
 
     @Test("Unencrypted parts (METHOD=NONE) are passed through unchanged")

@@ -90,6 +90,9 @@ final class ConsoleEventPrinter: @unchecked Sendable {
             if let timing = Self.timingLine(for: summary) {
                 out(timing + "\n")
             }
+            if let tempDir = summary.tempDirectoryURL {
+                out("📁 Temporary files kept at \(tempDir.path)\n")
+            }
         }
     }
 

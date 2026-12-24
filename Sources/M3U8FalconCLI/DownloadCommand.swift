@@ -35,6 +35,11 @@ import M3U8Falcon
 /// # Download encrypted content with custom decryption key
 /// m3u8-falcon https://example.com/video.m3u8 --key 0123456789abcdef0123456789abcdef
 /// 
+/// # Presets (1 = 1a, 2 = 2b, 3 = 3c) or free combinations ([1|2|3][a|b|c|d], e.g. 1b, 2c, 3b, 3d)
+/// m3u8-falcon https://example.com/video.m3u8 --mode 2
+/// m3u8-falcon https://example.com/video.m3u8 --mode 3
+/// m3u8-falcon https://example.com/video.m3u8 -m 3d --keep-temp
+///
 /// # Download encrypted content with both key and IV
 /// m3u8-falcon https://example.com/video.m3u8 --key 0123456789abcdef0123456789abcdef --iv 0123456789abcdef0123456789abcdef
 /// ```
@@ -102,6 +107,17 @@ struct DownloadCommand: AsyncParsableCommand {
     /// Example: `--quality lowest`
     @Option(name: [.short, .long], help: "Variant to pick from a master playlist: highest or lowest")
     var quality: DownloadQuality = .highest
+    
+    /// Download (`1|2|3`) and combine (`a|b|c|d`) pipeline mode
+    ///
+    /// Supports shorthand presets (`1`/`default` = `1a`, `2`/`sequential` = `2b`, `3`/`smart` = `3c`, `transcode` = `3d`)
+    /// or any explicit combination `[1-3][a-d]` (e.g. `1b`, `2c`, `3b`, `3d`).
+    @Option(name: [.short, .long], help: "Pipeline mode: presets 1 (1a), 2 (2b), 3 (3c), or any [1-3][a-d] combo (download: 1=original, 2=sequential, 3=sanitized; combine: a=natural, b=playlist, c=smart, d=transcode)")
+    var mode: DownloadMode = .default
+    
+    /// Keep the temporary working directory containing downloaded segment files
+    @Flag(name: .long, help: "Keep temporary segment directory after completion or failure")
+    var keepTemp: Bool = false
     
     /// Extra HTTP headers (repeatable), e.g. a Referer or Cookie required by the site
     /// 
@@ -175,7 +191,10 @@ struct DownloadCommand: AsyncParsableCommand {
      
         do {
             if verbose { 
-                OutputFormatter.printInfo("Starting m3u8 file download...")
+                OutputFormatter.printInfo("Starting m3u8 file download (mode: \(mode.rawValue))...")
+                if keepTemp {
+                    OutputFormatter.printInfo("Temporary segment directory will be retained (--keep-temp)")
+                }
                 if key != nil {
                     OutputFormatter.printInfo("Using custom decryption key")
                 }
@@ -208,6 +227,8 @@ struct DownloadCommand: AsyncParsableCommand {
                 strategy: strategy,
                 verbose: verbose,
                 quality: quality,
+                mode: mode,
+                keepTempFiles: keepTemp,
                 onEvent: ConsoleEventPrinter(verbose: verbose).handler
             )
             if verbose { 
@@ -252,6 +273,17 @@ extension DownloadQuality: ExpressibleByArgument {
     }
 
     public static var allValueStrings: [String] { ["highest", "lowest"] }
+}
+
+extension DownloadMode: ExpressibleByArgument {
+    public init?(argument: String) {
+        self.init(code: argument)
+    }
+
+    public static var allValueStrings: [String] {
+        ["1", "2", "3", "default", "sequential", "smart", "transcode"]
+            + allCombinations.map(\.code)
+    }
 }
 
 // MARK: - Output Helpers
